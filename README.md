@@ -1,6 +1,6 @@
 # LLM RPG Simulation
 
-[![CI](https://github.com/<username>/llm-rpg-sim/actions/workflows/ci.yml/badge.svg)](https://github.com/<username>/llm-rpg-sim/actions/workflows/ci.yml)
+[![CI](https://github.com/Black-Ninja77/llm-rpg-sim/actions/workflows/ci.yml/badge.svg)](https://github.com/Black-Ninja77/llm-rpg-sim/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Node.js](https://img.shields.io/badge/Node.js->=20.0.0-green)](https://nodejs.org)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.7-blue)](https://www.typescriptlang.org)
@@ -31,7 +31,7 @@ A standalone desktop application for a **persistent roleplay world** where every
 
 ```powershell
 # Clone the repository
-git clone https://github.com/<username>/llm-rpg-sim.git
+git clone https://github.com/Black-Ninja77/llm-rpg-sim.git
 cd llm-rpg-sim-workspace
 
 # Install dependencies
