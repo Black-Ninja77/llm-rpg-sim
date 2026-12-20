@@ -1,0 +1,69 @@
+version: 2
+updates:
+  # Root package.json
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+    open-pull-requests-limit: 10
+    commit-message:
+      prefix: "chore"
+    groups:
+      dev-dependencies:
+        dependency-type: "development"
+        update-types:
+          - "patch"
+          - "minor"
+      production-dependencies:
+        dependency-type: "production"
+        update-types:
+          - "patch"
+          - "minor"
+
+  # sim-core package
+  - package-ecosystem: "npm"
+    directory: "/packages/sim-core"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+
+  # persistence package
+  - package-ecosystem: "npm"
+    directory: "/packages/persistence"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+
+  # llm-adapters package
+  - package-ecosystem: "npm"
+    directory: "/packages/llm-adapters"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+
+  # card-importer package
+  - package-ecosystem: "npm"
+    directory: "/packages/card-importer"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+
+  # content-schemas package
+  - package-ecosystem: "npm"
+    directory: "/packages/content-schemas"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
+
+  # app package
+  - package-ecosystem: "npm"
+    directory: "/packages/app"
+    schedule:
+      interval: "weekly"
+    commit-message:
+      prefix: "chore"
