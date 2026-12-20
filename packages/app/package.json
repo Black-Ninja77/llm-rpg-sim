@@ -23,7 +23,7 @@
     "@rpg-sim/sim-core": "0.1.0"
   },
   "devDependencies": {
-    "electron": "42.11.18",
+    "electron": "45.8.1",
     "electron-builder": "^26.18.0"
   },
   "build": {
