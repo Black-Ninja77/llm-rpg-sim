@@ -1,0 +1,40 @@
+{
+  "name": "@rpg-sim/app",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "electron/main.cjs",
+  "scripts": {
+    "dev": "vite --config vite.config.ts",
+    "web:preview": "vite preview --config vite.config.ts --host 127.0.0.1",
+    "pwa:install": "node ./scripts/install-web-shortcut.cjs",
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "desktop:build": "vite build --config vite.config.ts",
+    "desktop:run": "npm run desktop:build && electron electron/main.cjs",
+    "desktop:dist": "npm run desktop:build && electron-builder --win nsis"
+  },
+  "dependencies": {
+    "@rpg-sim/card-importer": "0.1.0",
+    "@rpg-sim/content-schemas": "0.1.0",
+    "@rpg-sim/llm-adapters": "0.1.0",
+    "@rpg-sim/persistence": "0.1.0",
+    "@rpg-sim/sim-core": "0.1.0"
+  },
+  "devDependencies": {
+    "electron": "42.11.18",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "dev.llmrpg.simulation",
+    "productName": "LLM RPG Simulation",
+    "directories": { "output": "release" },
+    "files": ["dist/**/*", "electron/**/*", "package.json"],
+    "extraResources": [
+      { "from": "../../fixtures/first-playable-world", "to": "fixtures/first-playable-world" }
+    ],
+    "win": { "target": [{ "target": "nsis", "arch": ["x64"] }] },
+    "nsis": { "oneClick": false, "allowToChangeInstallationDirectory": true }
+  }
+}

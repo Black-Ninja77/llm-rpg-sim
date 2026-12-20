@@ -1,0 +1,524 @@
+{
+  "formatVersion": "1.0.0",
+  "id": "first-playable-campus",
+  "name": "Harborview Commons (First Playable Milestone)",
+  "weeklySchedules": {
+    "char_alice": ["Monday–Friday: lectures and study; evenings usually free.", "Saturday: errands and social time.", "Sunday: quiet study and preparation for the week."],
+    "char_bob": ["Weekdays: classes and library study.", "Saturday: sports and friends.", "Sunday: rest and coursework."],
+    "char_clara": ["Weekdays: classes and campus activities.", "Saturday: social plans.", "Sunday: reading and weekly planning."]
+  },
+  "memoryBanks": {
+    "char_alice": { "daily": "No events have been compacted into daily memory yet.", "weekly": "Alice is balancing lectures with study and social time.", "monthly": "No monthly summary is available." },
+    "char_bob": { "daily": "No events have been compacted into daily memory yet.", "weekly": "Bob prioritizes classes, library time, and sports.", "monthly": "No monthly summary is available." },
+    "char_clara": { "daily": "No events have been compacted into daily memory yet.", "weekly": "Clara keeps a steady routine of classes and campus activities.", "monthly": "No monthly summary is available." }
+  },
+  "description": "Compact 5-location starter world with 3 named characters, 1 persistent World NPC bartender, and a locked bedroom with key.",
+  "revision": 1,
+  "settings": {
+    "softLagMinutes": 5,
+    "criticalLagMinutes": 15,
+    "baseSpeed": 1,
+    "autoPauseOnInput": false,
+    "softRemindersEnabled": true,
+    "autosaveRealHours": 1,
+    "dailyAutosaveHour": 5,
+    "maxWakefulPerLocation": 2,
+    "sleepSummarizationCooldownHours": 12
+  },
+  "locations": [
+    {
+      "id": "bedroom",
+      "name": "Dorm Bedroom",
+      "shortDescription": "A modest private room with a desk, wardrobe, and single bed overlooking the courtyard.",
+      "access": "private",
+      "gridPosition": {
+        "x": 0,
+        "y": 0
+      },
+      "roomOutline": {
+        "width": 10,
+        "height": 8
+      },
+      "doors": [
+        {
+          "id": "door_bedroom_hall",
+          "connectionId": "conn_bedroom_hall",
+          "wall": "east",
+          "position": 0.5
+        }
+      ],
+      "populationSchedule": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0
+      ],
+      "lock": {
+        "isLocked": true,
+        "allowedKeyIds": [
+          "key_bedroom"
+        ]
+      },
+      "objects": [
+        {
+          "id": "obj_bed",
+          "name": "Single Bed",
+          "description": "Neatly made bed.",
+          "state": "available"
+        },
+        {
+          "id": "obj_wardrobe",
+          "name": "Wardrobe",
+          "description": "Contains casual clothes and a uniform.",
+          "state": "closed"
+        }
+      ]
+    },
+    {
+      "id": "hallway",
+      "name": "Residence Hallway",
+      "shortDescription": "A narrow corridor connecting the dorm rooms to the cafeteria and courtyard exit.",
+      "access": "public",
+      "gridPosition": {
+        "x": 1,
+        "y": 0
+      },
+      "roomOutline": {
+        "width": 14,
+        "height": 5
+      },
+      "doors": [
+        {
+          "id": "door_hall_bedroom",
+          "connectionId": "conn_bedroom_hall",
+          "wall": "west",
+          "position": 0.5
+        },
+        {
+          "id": "door_hall_cafeteria",
+          "connectionId": "conn_hall_cafeteria",
+          "wall": "east",
+          "position": 0.5
+        },
+        {
+          "id": "door_hall_courtyard",
+          "connectionId": "conn_hall_courtyard",
+          "wall": "south",
+          "position": 0.5
+        }
+      ],
+      "populationSchedule": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        2,
+        3,
+        2,
+        2,
+        3,
+        3,
+        3,
+        2,
+        2,
+        2,
+        3,
+        3,
+        2,
+        1,
+        1,
+        0,
+        0
+      ],
+      "lock": {
+        "isLocked": false,
+        "allowedKeyIds": []
+      },
+      "objects": [
+        {
+          "id": "obj_noticeboard",
+          "name": "Notice Board",
+          "description": "Pinned flyers and announcements.",
+          "state": "readable"
+        }
+      ]
+    },
+    {
+      "id": "cafeteria",
+      "name": "Commons Cafeteria",
+      "shortDescription": "Bright dining hall with long tables, a coffee counter, and humming vending machines.",
+      "access": "public",
+      "gridPosition": {
+        "x": 2,
+        "y": 0
+      },
+      "roomOutline": {
+        "width": 16,
+        "height": 10
+      },
+      "doors": [
+        {
+          "id": "door_cafeteria_hall",
+          "connectionId": "conn_hall_cafeteria",
+          "wall": "west",
+          "position": 0.5
+        },
+        {
+          "id": "door_cafeteria_courtyard",
+          "connectionId": "conn_cafeteria_courtyard",
+          "wall": "south",
+          "position": 0.35
+        }
+      ],
+      "populationSchedule": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        4,
+        5,
+        3,
+        2,
+        6,
+        9,
+        8,
+        4,
+        3,
+        2,
+        5,
+        6,
+        4,
+        2,
+        1,
+        0,
+        0
+      ],
+      "lock": {
+        "isLocked": false,
+        "allowedKeyIds": []
+      },
+      "objects": [
+        {
+          "id": "obj_lunch_counter",
+          "name": "Food Counter",
+          "description": "Serves warm meals during daytime hours.",
+          "state": "open"
+        },
+        {
+          "id": "obj_table_1",
+          "name": "Window Table",
+          "description": "A wooden table near the glass.",
+          "state": "available"
+        }
+      ]
+    },
+    {
+      "id": "courtyard",
+      "name": "Central Courtyard",
+      "shortDescription": "Open stone plaza lined with benches, planters, and lamps leading to the corner bar.",
+      "access": "public",
+      "gridPosition": {
+        "x": 1,
+        "y": 1
+      },
+      "roomOutline": {
+        "width": 18,
+        "height": 14
+      },
+      "doors": [
+        {
+          "id": "door_courtyard_hall",
+          "connectionId": "conn_hall_courtyard",
+          "wall": "north",
+          "position": 0.35
+        },
+        {
+          "id": "door_courtyard_cafeteria",
+          "connectionId": "conn_cafeteria_courtyard",
+          "wall": "north",
+          "position": 0.75
+        },
+        {
+          "id": "door_courtyard_bar",
+          "connectionId": "conn_courtyard_bar",
+          "wall": "east",
+          "position": 0.5
+        }
+      ],
+      "populationSchedule": [
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        2,
+        4,
+        5,
+        5,
+        6,
+        7,
+        6,
+        5,
+        5,
+        6,
+        5,
+        4,
+        3,
+        2,
+        2,
+        1,
+        1
+      ],
+      "lock": {
+        "isLocked": false,
+        "allowedKeyIds": []
+      },
+      "objects": [
+        {
+          "id": "obj_bench",
+          "name": "Stone Bench",
+          "description": "Cool bench under a shade tree.",
+          "state": "available"
+        }
+      ]
+    },
+    {
+      "id": "bar",
+      "name": "Lantern Bar",
+      "shortDescription": "A cozy, dimly lit corner bar with wooden stools and shelves of amber bottles.",
+      "access": "public",
+      "gridPosition": {
+        "x": 2,
+        "y": 1
+      },
+      "roomOutline": {
+        "width": 12,
+        "height": 9
+      },
+      "doors": [
+        {
+          "id": "door_bar_courtyard",
+          "connectionId": "conn_courtyard_bar",
+          "wall": "west",
+          "position": 0.5
+        }
+      ],
+      "populationSchedule": [
+        2,
+        1,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        1,
+        2,
+        3,
+        4,
+        3,
+        2,
+        2,
+        3,
+        5,
+        7,
+        8,
+        8,
+        7,
+        5,
+        3
+      ],
+      "lock": {
+        "isLocked": false,
+        "allowedKeyIds": []
+      },
+      "objects": [
+        {
+          "id": "obj_bar_counter",
+          "name": "Bar Counter",
+          "description": "Polished oak counter with brass rail.",
+          "state": "open"
+        }
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "conn_bedroom_hall",
+      "fromLocationId": "bedroom",
+      "toLocationId": "hallway",
+      "bidirectional": true,
+      "type": "interior",
+      "travelMinutes": 1
+    },
+    {
+      "id": "conn_hall_cafeteria",
+      "fromLocationId": "hallway",
+      "toLocationId": "cafeteria",
+      "bidirectional": true,
+      "type": "building",
+      "travelMinutes": 2
+    },
+    {
+      "id": "conn_hall_courtyard",
+      "fromLocationId": "hallway",
+      "toLocationId": "courtyard",
+      "bidirectional": true,
+      "type": "outdoor",
+      "travelMinutes": 2
+    },
+    {
+      "id": "conn_cafeteria_courtyard",
+      "fromLocationId": "cafeteria",
+      "toLocationId": "courtyard",
+      "bidirectional": true,
+      "type": "outdoor",
+      "travelMinutes": 2
+    },
+    {
+      "id": "conn_courtyard_bar",
+      "fromLocationId": "courtyard",
+      "toLocationId": "bar",
+      "bidirectional": true,
+      "type": "outdoor",
+      "travelMinutes": 3
+    }
+  ],
+  "items": [
+    {
+      "id": "key_bedroom",
+      "name": "Dorm Room Key",
+      "description": "Brass key opening the Dorm Bedroom.",
+      "isKey": true
+    },
+    {
+      "id": "item_notebook",
+      "name": "Field Notebook",
+      "description": "Pocket notebook filled with sketches.",
+      "isKey": false
+    },
+    {
+      "id": "item_coffee_voucher",
+      "name": "Coffee Voucher",
+      "description": "Good for one hot drink at the cafeteria.",
+      "isKey": false
+    }
+  ],
+  "characters": [
+    {
+      "id": "char_alice",
+      "name": "Alice",
+      "homeLocationId": "bedroom",
+      "outfit": "casual sweater",
+      "keys": [
+        "key_bedroom"
+      ],
+      "inventory": [
+        {
+          "itemId": "item_notebook",
+          "quantity": 1
+        }
+      ],
+      "scheduleHints": "Early riser; eats lunch at cafeteria around noon; visits courtyard in the afternoon."
+    },
+    {
+      "id": "char_bob",
+      "name": "Bob",
+      "homeLocationId": "courtyard",
+      "outfit": "denim jacket",
+      "keys": [],
+      "inventory": [
+        {
+          "itemId": "item_coffee_voucher",
+          "quantity": 1
+        }
+      ],
+      "scheduleHints": "Often spends late mornings at the cafeteria and evenings at Lantern Bar."
+    },
+    {
+      "id": "char_clara",
+      "name": "Clara",
+      "homeLocationId": "cafeteria",
+      "outfit": "canvas apron over shirt",
+      "keys": [],
+      "inventory": [],
+      "scheduleHints": "Friendly regular who lingers in the cafeteria and stops by the courtyard to chat."
+    }
+  ],
+  "worldNpcs": [
+    {
+      "id": "npc_bartender_mara",
+      "category": "world_npc",
+      "role": "bartender",
+      "name": "Mara",
+      "originLocationId": "bar",
+      "briefProfile": "Calm, observant bartender who keeps Lantern Bar running even on empty nights.",
+      "voiceHint": "Measured, dry humor, brief sentences."
+    }
+  ],
+  "lorebook": [
+    {
+      "id": "lore_harborview",
+      "category": "world",
+      "title": "Harborview Commons",
+      "keywords": [
+        "harborview",
+        "commons",
+        "campus"
+      ],
+      "aliases": [],
+      "exclusions": [],
+      "requiredKnowledgeTags": [],
+      "priority": 10,
+      "permanent": true,
+      "content": "Harborview Commons is a small residential block clustered around a quiet stone courtyard."
+    },
+    {
+      "id": "lore_secret_basement",
+      "category": "location",
+      "title": "Sealed Maintenance Hatch",
+      "keywords": [
+        "hatch",
+        "basement",
+        "lantern"
+      ],
+      "aliases": [],
+      "exclusions": [],
+      "requiredKnowledgeTags": [
+        "knows_bar_hatch"
+      ],
+      "priority": 50,
+      "permanent": true,
+      "content": "Behind the storage crates in Lantern Bar sits an old maintenance hatch."
+    }
+  ]
+}

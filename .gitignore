@@ -1,0 +1,39 @@
+# Dependencies
+node_modules/
+.pnp.*
+
+# Build outputs
+dist/
+build/
+out/
+release/
+*.tsbuildinfo
+
+# Local SQLite databases & saves (user data)
+*.sqlite
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.db
+saves/
+inspector-logs/
+
+# Environment & secrets (API keys belong in OS keychain)
+.env
+.env.local
+.env.*.local
+*.key
+*.pem
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+desktop.ini
+*.log
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Test / coverage
+coverage/
+.vitest/

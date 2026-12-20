@@ -1,0 +1,22 @@
+day: "2026-12-21"
+characterId: "char_alice"
+items:
+  - time: "07:00"
+    location: "bedroom"
+    activity:
+      tool: "change_outfit"
+      args:
+        outfit: "uniform"
+  - time: "12:00"
+    location: "cafeteria"
+    activity:
+      tool: "eat"
+  - time: "15:00"
+    location: "courtyard"
+    activity:
+      tool: "wakeful"
+    note: "Looking to catch up with friends."
+  - time: "22:30"
+    location: "bedroom"
+    activity:
+      tool: "sleep"

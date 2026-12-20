@@ -1,0 +1,184 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "character-tracker.schema.json",
+  "title": "CharacterTracker",
+  "type": "object",
+  "required": [
+    "characterId",
+    "version",
+    "locationId",
+    "outfit",
+    "inventory",
+    "keys",
+    "status",
+    "relationships"
+  ],
+  "properties": {
+    "characterId": {
+      "type": "string"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "locationId": {
+      "type": "string"
+    },
+    "inTransit": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "properties": {
+        "fromLocationId": {
+          "type": "string"
+        },
+        "toLocationId": {
+          "type": "string"
+        },
+        "departureSimMinutes": {
+          "type": "number"
+        },
+        "arrivalSimMinutes": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "fromLocationId",
+        "toLocationId",
+        "departureSimMinutes",
+        "arrivalSimMinutes"
+      ]
+    },
+    "outfit": {
+      "type": "string"
+    },
+    "inventory": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "itemId",
+          "quantity"
+        ],
+        "properties": {
+          "itemId": {
+            "type": "string"
+          },
+          "quantity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "metadata": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "keys": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "awake",
+        "asleep",
+        "busy",
+        "wakeful",
+        "following",
+        "in_transit"
+      ]
+    },
+    "followingTargetId": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "relationships": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": [
+          "summary",
+          "tags"
+        ],
+        "properties": {
+          "summary": {
+            "type": "string"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "additionalProperties": false
+      }
+    },
+    "motivations": {
+      "type": "object",
+      "properties": {
+        "goals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "priorities": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "commitments": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "avoidances": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "intentions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "aspirations": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "dailyRewriteCount": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 0
+    },
+    "scheduleOverrides": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "default": []
+    },
+    "lastSleepSummarizedAt": {
+      "type": [
+        "number",
+        "null"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

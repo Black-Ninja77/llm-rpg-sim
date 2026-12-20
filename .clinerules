@@ -1,0 +1,2 @@
+Read and follow AGENTS.md as the canonical single source of truth for this workspace.
+Check STATUS.md and TASKS.md on session start, follow WORKFLOW.md, uphold docs/architecture/INVARIANTS_AND_RULES.md, and never modify docs/design/ORIGINAL_DESIGN_DOC.md.

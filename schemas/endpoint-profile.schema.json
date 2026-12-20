@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "endpoint-profile.schema.json",
+  "title": "EndpointProfile",
+  "type": "object",
+  "required": [
+    "id",
+    "name",
+    "baseUrl",
+    "model",
+    "maxConcurrentRequests",
+    "timeoutMs",
+    "maxRetries",
+    "capabilities",
+    "fallbackProtocol"
+  ],
+  "properties": {
+    "id": {
+      "type": "string"
+    },
+    "name": {
+      "type": "string"
+    },
+    "baseUrl": {
+      "type": "string"
+    },
+    "model": {
+      "type": "string"
+    },
+    "maxConcurrentRequests": {
+      "type": "integer",
+      "minimum": 1,
+      "default": 2
+    },
+    "timeoutMs": {
+      "type": "integer",
+      "minimum": 1000,
+      "default": 30000
+    },
+    "maxRetries": {
+      "type": "integer",
+      "minimum": 0,
+      "default": 2
+    },
+    "capabilities": {
+      "type": "object",
+      "required": [
+        "toolCalling",
+        "parallelToolCalls",
+        "streaming",
+        "structuredOutput",
+        "cancellation",
+        "usageReporting",
+        "multimodal"
+      ],
+      "additionalProperties": {
+        "type": "string",
+        "enum": [
+          "untested",
+          "supported",
+          "unsupported"
+        ]
+      }
+    },
+    "fallbackProtocol": {
+      "type": "string",
+      "enum": [
+        "none",
+        "schema_json",
+        "delimited_text"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

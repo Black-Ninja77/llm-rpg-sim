@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0f1117" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="icon" href="/app-icon.svg" type="image/svg+xml" />
+    <title>Harborview Commons — LLM RPG Simulation</title>
+    <link rel="stylesheet" href="/web/styles.css" />
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <!-- Top Bar -->
+      <header class="top-bar">
+        <div class="top-left">
+          <div class="brand">
+            <span class="brand-dot"></span>
+            <span id="world-name">Harborview Commons</span>
+          </div>
+          <div class="clock-display">
+            <span id="clock-weekday">Monday</span>
+            <span id="clock-date">2026-12-20</span>
+            <strong id="clock-time">08:00</strong>
+          </div>
+          <span id="clock-state-badge" class="badge badge-ok">LIVE 1x</span>
+        </div>
+
+        <div class="top-center">
+          <button id="btn-pause" class="btn btn-sm" title="Space">⏸ Pause</button>
+          <div class="speed-group">
+            <button class="btn btn-sm speed-btn active" data-speed="1">1x</button>
+            <button class="btn btn-sm speed-btn" data-speed="2">2x</button>
+            <button class="btn btn-sm speed-btn" data-speed="3">3x</button>
+            <button class="btn btn-sm speed-btn" data-speed="4">4x</button>
+          </div>
+        </div>
+
+        <div class="top-right">
+          <span id="llm-status-badge" class="badge badge-llm">● Live LLM</span>
+          <button id="btn-roster-toggle" class="btn btn-sm" aria-pressed="true" title="Show or hide roster">☷ Roster</button>
+          <button id="btn-drawer-toggle" class="btn btn-sm" aria-pressed="true" title="Show or hide inspector">▤ Inspector</button>
+          <button id="btn-compact-toggle" class="btn btn-sm" aria-pressed="false" title="Toggle compact mode">⇲ Compact</button>
+          <button id="btn-cards" class="btn btn-sm">Cards</button>
+          <button id="btn-diagnostics" class="btn btn-sm" aria-expanded="false">▤ Diagnostics</button>
+          <button id="btn-observer" class="btn btn-sm btn-observer-toggle" aria-pressed="false">👁 Observer Mode</button>
+          <button id="btn-settings" class="btn btn-sm">⚙ Settings</button>
+        </div>
+      </header>
+
+      <!-- Main 3-Column Workspace -->
+      <main class="workspace">
+        <!-- Left Roster -->
+        <aside class="panel panel-left">
+          <div class="panel-header">
+            <h3>Present Here</h3>
+            <span id="room-pop-badge" class="badge badge-muted">Pop 0</span>
+          </div>
+          <div id="present-roster" class="roster-list"></div>
+
+          <div class="panel-header section-gap">
+            <h3>World Map</h3>
+          </div>
+          <div id="world-locations" class="location-list"></div>
+        </aside>
+
+        <!-- Center Scene View + Feed -->
+        <section class="panel panel-center">
+          <div class="scene-card">
+            <div class="scene-header">
+              <div>
+                <h2 id="scene-title">Residence Hallway</h2>
+                <p id="scene-desc" class="scene-desc">Loading world...</p>
+              </div>
+              <div id="scene-exits" class="exit-buttons"></div>
+            </div>
+            <div id="scene-canvas-wrap" class="scene-canvas-wrap">
+              <svg id="scene-svg" viewBox="0 0 640 240" class="scene-svg" aria-label="Top-down room view"></svg>
+            <div id="scene-context-menu" class="scene-context-menu hidden" role="menu"></div>
+            </div>
+          </div>
+
+          <div class="feed-card">
+            <div class="feed-header">
+              <h3>Scene Feed</h3>
+              <span id="observer-warning" class="observer-banner hidden">OBSERVER MODE — Read-only (outside player knowledge)</span>
+            </div>
+            <div id="scene-feed" class="scene-feed"></div>
+          </div>
+
+          <!-- Bottom Input Bar -->
+          <footer class="input-bar">
+            <div class="input-row-top">
+              <button id="btn-mode-toggle" class="btn btn-sm btn-mode" title="Tab">SAY</button>
+              <select id="target-select" class="target-select" aria-label="Target character">
+                <option value="">Everyone here</option>
+              </select>
+              <div class="quick-actions">
+                <button class="btn btn-xs quick-btn" data-action="wait">⏱ Wait 10m</button>
+                <button class="btn btn-xs quick-btn" data-action="eat">☕ Eat</button>
+                <button class="btn btn-xs quick-btn" data-action="sleep">🌙 Sleep 8h</button>
+                <button class="btn btn-xs quick-btn" data-action="change_outfit">👕 Change outfit</button>
+                <button class="btn btn-xs quick-btn" data-action="use_item">🎒 Use item</button>
+                <button class="btn btn-xs quick-btn" data-action="end_conv">✕ End conv</button>
+              </div>
+            </div>
+            <form id="input-form" class="input-row-bottom">
+              <input
+                id="chat-input"
+                type="text"
+                placeholder="Say something (costs 0 sim time)..."
+                autocomplete="off"
+              />
+              <button id="btn-send" type="submit" class="btn btn-primary">Send</button>
+            </form>
+          </footer>
+        </section>
+
+        <!-- Right Drawer -->
+        <aside class="panel panel-right">
+          <div class="panel-header">
+            <h3 id="inspector-title">Inspector</h3>
+            <span id="inspector-mode-badge" class="badge badge-muted">Player View</span>
+          </div>
+          <div id="inspector-content" class="inspector-body">
+            <p class="muted">Click a character token or roster entry to inspect.</p>
+          </div>
+
+          <section id="diagnostics-panel" class="drawer-section diagnostics-panel hidden" aria-label="Read-only diagnostics">
+            <div class="panel-header"><h3>Diagnostics</h3><button id="btn-close-diagnostics" class="btn btn-xs" aria-label="Close diagnostics">✕</button></div>
+            <div id="diagnostics-summary" class="diagnostics-summary"></div>
+            <div id="diagnostics-call-queue" class="debug-mono" aria-live="polite"></div>
+            <div class="debug-controls" aria-label="Debug controls">
+              <button id="debug-force-wake" class="btn btn-xs">Force wake selected</button>
+              <button id="debug-toggle-fallback" class="btn btn-xs">Toggle no-LLM fallback</button>
+              <button id="debug-advance" class="btn btn-xs">Advance 10 sim minutes</button>
+              <label class="debug-control-field"><span>Direct character control</span><select id="debug-character-select" aria-label="Character for direct debug control"></select></label>
+              <label class="debug-control-field"><span>Force interaction</span><input id="debug-action-input" value="look around" maxlength="160" /></label>
+              <button id="debug-force-interaction" class="btn btn-xs">Commit interaction</button>
+              <button id="debug-freeze-schedule" class="btn btn-xs">Freeze schedule</button>
+              <span id="debug-status" class="muted" role="status">Debug controls affect the current session.</span>
+            </div>
+            <div id="debug-decisions" class="debug-decisions" aria-live="polite"></div>
+            <details class="debug-details"><summary>Prompt inspector · recent calls</summary><label class="debug-control-field"><span>Keep prompt logs for</span><select id="prompt-retention-days"><option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option></select></label><div id="prompt-inspector-entries" class="debug-mono"></div></details>
+            <div id="diagnostics-events" class="debug-mono"></div>
+            <details class="debug-details"><summary>Read-only world state</summary><div id="diagnostics-world" class="debug-mono"></div></details>
+          </section>
+
+          <div class="panel-header section-gap">
+            <h3>Your Character</h3>
+          </div>
+          <div class="drawer-section">
+            <div class="kv-row"><span>Outfit</span><strong id="player-outfit">casual jacket</strong></div>
+            <div class="kv-row"><span>Status</span><strong id="player-status">awake</strong></div>
+            <div class="sub-label">Inventory</div>
+            <div id="player-inventory" class="chip-list"></div>
+            <div class="sub-label">Keys</div>
+            <div id="player-keys" class="chip-list"></div>
+          </div>
+
+          <div id="observer-panel" class="drawer-section observer-box hidden">
+            <div class="panel-header">
+              <h3>Observer Controls</h3>
+            </div>
+            <div id="observer-world-label" class="sub-label">World graph · select a location to inspect</div>
+            <svg id="observer-world-map" class="observer-world-map" viewBox="0 0 360 180" role="img" aria-label="Observer world graph"></svg>
+            <button id="btn-visualize-scene" class="btn btn-sm observer-image-button">Visualize scene</button>
+            <div id="observer-image-result" class="observer-image-result muted" aria-live="polite"></div>
+            <div class="observer-inspector-tabs" role="tablist" aria-label="Observer character inspector">
+              <button class="observer-tab active" id="observer-tab-activity" role="tab" aria-selected="true" aria-controls="observer-debug" data-observer-tab="activity">Activity</button>
+              <button class="observer-tab" id="observer-tab-tracker" role="tab" aria-selected="false" aria-controls="observer-debug" data-observer-tab="tracker">Tracker</button>
+              <button class="observer-tab" id="observer-tab-schedule" role="tab" aria-selected="false" aria-controls="observer-debug" data-observer-tab="schedule">Schedule</button>
+              <button class="observer-tab" id="observer-tab-memory" role="tab" aria-selected="false" aria-controls="observer-debug" data-observer-tab="memory">Memory</button>
+              <button class="observer-tab" id="observer-tab-appointments" role="tab" aria-selected="false" aria-controls="observer-debug" data-observer-tab="appointments">Plans</button>
+            </div>
+            <label class="checkbox-row">
+              <input id="chk-show-thinks" type="checkbox" />
+              <span>Include private thought records when available</span>
+            </label>
+            <div id="observer-debug" class="debug-mono">Private reasoning is unavailable in this fixture.</div>
+          </div>
+        </aside>
+      </main>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="cards-modal" class="modal-backdrop hidden">
+      <section class="modal-card cards-modal" role="dialog" aria-modal="true" aria-labelledby="cards-title">
+        <div class="modal-header"><h3 id="cards-title">Character Card Library</h3><button id="btn-close-cards" class="btn btn-xs" aria-label="Close card library">✕</button></div>
+        <div class="modal-body">
+          <label class="field"><span>Import SillyTavern JSON or PNG</span><input id="card-import-file" type="file" accept=".json,.png,application/json,image/png" /></label>
+          <div id="card-import-status" class="muted" role="status">Imported cards are stored in this browser.</div>
+          <label class="field"><span>Library</span><select id="card-library-list"><option value="">No saved cards</option></select></label>
+          <div id="card-warning-list" class="card-warning-list" aria-live="polite"></div>
+          <div id="card-magic-preview" class="card-magic-preview hidden" aria-live="polite"></div>
+          <div class="card-editor-grid">
+            <label class="field"><span>Name</span><input data-card-field="name" /></label>
+            <label class="field"><span>Tags</span><input data-card-field="tags" /></label>
+            <label class="field"><span>Appearance tags</span><input data-card-field="appearanceTags" /></label>
+            <label class="field"><span>Home location ID</span><input data-card-field="homeLocationId" /></label>
+            <label class="field"><span>Schedule hints</span><input data-card-field="scheduleHints" /></label>
+            <label class="field"><span>Description</span><textarea data-card-field="description"></textarea></label>
+            <label class="field"><span>Personality</span><textarea data-card-field="personality"></textarea></label>
+            <label class="field"><span>Scenario</span><textarea data-card-field="scenario"></textarea></label>
+            <label class="field"><span>First message</span><textarea data-card-field="firstMes"></textarea></label>
+            <label class="field"><span>Example dialogue</span><textarea data-card-field="mesExample"></textarea></label>
+            <label class="field"><span>System prompt</span><textarea data-card-field="systemPrompt"></textarea></label>
+            <label class="field"><span>Post-history instructions</span><textarea data-card-field="postHistoryInstructions"></textarea></label>
+          </div>
+          <details><summary>Preserved original card and lorebook</summary><pre id="card-original-copy" class="debug-mono"></pre></details>
+        </div>
+        <div class="modal-footer"><button id="btn-new-card" class="btn btn-sm">New card</button><button id="btn-magic-card" class="btn btn-sm">Magic wand review</button><button id="btn-reject-magic" class="btn btn-sm hidden">Discard suggestion</button><button id="btn-accept-magic" class="btn btn-primary hidden">Accept suggestion</button><button id="btn-save-card" class="btn btn-primary">Save card</button></div>
+      </section>
+    </div>
+
+    <!-- Settings Modal -->
+    <div id="settings-modal" class="modal-backdrop hidden">
+      <div class="modal-card">
+        <div class="modal-header">
+          <h3>Simulation & Endpoint Settings</h3>
+          <button id="btn-close-settings" class="btn btn-xs">✕</button>
+        </div>
+        <div class="modal-body">
+          <label class="field">
+            <span>Mode</span>
+            <select id="set-llm-mode">
+              <option value="live">Live OpenAI-compatible Endpoint</option>
+              <option value="no_llm">No-LLM Mode (Offline Procedural)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Endpoint Base URL (Vite proxies <code>/llm-proxy/v1</code> → <code>127.0.0.1:5001/v1</code>)</span>
+            <input id="set-endpoint" type="text" value="/llm-proxy/v1" />
+          </label>
+          <label class="field">
+            <span>Model Name</span>
+            <input id="set-model" type="text" value="gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf" />
+          </label>
+          <label class="field">
+            <span>Optional API Key (in-memory only, never stored in saves)</span>
+            <input id="set-apikey" type="password" placeholder="Optional for local servers" />
+          </label>
+          <div id="secure-key-controls" class="secure-key-controls hidden">
+            <button id="btn-secure-api-key" type="button" class="btn btn-sm">Store key with Windows secure storage</button>
+            <span id="secure-key-status" class="sub-text" aria-live="polite"></span>
+          </div>
+          <p class="privacy-note">
+            Note: In Live mode, prompts containing character cards, visible scene events, and your message are sent to the configured endpoint. Recent prompt and response logs are kept in this browser for 7 days and are not included in saves. Desktop builds encrypt saved API keys with OS-backed secure storage.
+          </p>
+        </div>
+        <div class="modal-footer">
+          <button id="btn-save-settings" class="btn btn-primary">Save Settings</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/web/main.ts"></script>
+    <script>if ('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('/service-worker.js').catch(() => {});</script>
+  </body>
+</html>

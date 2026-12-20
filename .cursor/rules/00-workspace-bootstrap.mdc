@@ -1,0 +1,13 @@
+---
+description: Workspace bootstrap rule — always read AGENTS.md, STATUS.md, and TASKS.md first.
+alwaysApply: true
+---
+
+Read and follow `AGENTS.md` as the single source of truth for this repository.
+
+On every new session:
+1. Check `STATUS.md` for the current phase and next task.
+2. Check `TASKS.md` for the task's acceptance criteria and verification command.
+3. Follow the 6-step loop in `WORKFLOW.md` (Orient -> Claim -> Plan -> Implement -> Verify -> Record).
+4. Respect all invariants in `docs/architecture/INVARIANTS_AND_RULES.md`.
+5. Never modify `docs/design/ORIGINAL_DESIGN_DOC.md`.
