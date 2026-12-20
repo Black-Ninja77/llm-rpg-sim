@@ -41,6 +41,7 @@
           <button id="btn-roster-toggle" class="btn btn-sm" aria-pressed="true" title="Show or hide roster">☷ Roster</button>
           <button id="btn-drawer-toggle" class="btn btn-sm" aria-pressed="true" title="Show or hide inspector">▤ Inspector</button>
           <button id="btn-compact-toggle" class="btn btn-sm" aria-pressed="false" title="Toggle compact mode">⇲ Compact</button>
+          <button id="btn-world" class="btn btn-sm" aria-pressed="false">🌍 World</button>
           <button id="btn-cards" class="btn btn-sm">Cards</button>
           <button id="btn-diagnostics" class="btn btn-sm" aria-expanded="false">▤ Diagnostics</button>
           <button id="btn-observer" class="btn btn-sm btn-observer-toggle" aria-pressed="false">👁 Observer Mode</button>
@@ -57,6 +58,11 @@
             <span id="room-pop-badge" class="badge badge-muted">Pop 0</span>
           </div>
           <div id="present-roster" class="roster-list"></div>
+
+          <div class="panel-header section-gap">
+            <h3>World Roster</h3>
+          </div>
+          <div id="world-roster" class="roster-list"></div>
 
           <div class="panel-header section-gap">
             <h3>World Map</h3>
@@ -138,11 +144,15 @@
               <label class="debug-control-field"><span>Force interaction</span><input id="debug-action-input" value="look around" maxlength="160" /></label>
               <button id="debug-force-interaction" class="btn btn-xs">Commit interaction</button>
               <button id="debug-freeze-schedule" class="btn btn-xs">Freeze schedule</button>
+              <button id="btn-save-game" class="btn btn-xs">Save</button>
+              <select id="save-load-select" aria-label="Saved game to load"></select>
+              <button id="btn-load-game" class="btn btn-xs">Load</button>
               <span id="debug-status" class="muted" role="status">Debug controls affect the current session.</span>
             </div>
             <div id="debug-decisions" class="debug-decisions" aria-live="polite"></div>
             <details class="debug-details"><summary>Prompt inspector · recent calls</summary><label class="debug-control-field"><span>Keep prompt logs for</span><select id="prompt-retention-days"><option value="1">1 day</option><option value="7">7 days</option><option value="30">30 days</option></select></label><div id="prompt-inspector-entries" class="debug-mono"></div></details>
             <div id="diagnostics-events" class="debug-mono"></div>
+            <details class="debug-details"><summary>Causal event timeline</summary><div id="diagnostics-causal" class="debug-mono"></div></details>
             <details class="debug-details"><summary>Read-only world state</summary><div id="diagnostics-world" class="debug-mono"></div></details>
           </section>
 
@@ -213,6 +223,206 @@
       </section>
     </div>
 
+    <!-- World Builder Modal -->
+    <div id="world-builder-modal" class="modal-backdrop hidden">
+      <section class="modal-card world-builder-modal" role="dialog" aria-modal="true" aria-labelledby="world-builder-title">
+        <div class="modal-header">
+          <h3 id="world-builder-title">World Builder</h3>
+          <button id="btn-close-world-builder" class="btn btn-xs" aria-label="Close World Builder">✕</button>
+        </div>
+        <div class="modal-body">
+          <div class="world-builder-tabs" role="tablist" aria-label="World Builder sections">
+            <button class="world-tab active" id="wtab-map" role="tab" aria-selected="true" data-world-tab="map">🗺 Node Map</button>
+            <button class="world-tab" id="wtab-locations" role="tab" aria-selected="false" data-world-tab="locations">🏠 Locations</button>
+            <button class="world-tab" id="wtab-connections" role="tab" aria-selected="false" data-world-tab="connections">🔗 Connections</button>
+            <button class="world-tab" id="wtab-doors" role="tab" aria-selected="false" data-world-tab="doors">🚪 Doors</button>
+            <button class="world-tab" id="wtab-lorebook" role="tab" aria-selected="false" data-world-tab="lorebook">📚 Lorebook</button>
+            <button class="world-tab" id="wtab-validation" role="tab" aria-selected="false" data-world-tab="validation">✅ Validation</button>
+            <button class="world-tab" id="wtab-generate" role="tab" aria-selected="false" data-world-tab="generate">✨ Generate</button>
+            <button class="world-tab" id="wtab-templates" role="tab" aria-selected="false" data-world-tab="templates">📋 Templates</button>
+          </div>
+
+          <!-- Map Tab -->
+          <div id="wtab-content-map" class="world-tab-content active">
+            <p class="muted">Click a location node to select it. Drag nodes to rearrange. Use the Locations tab to edit properties.</p>
+            <svg id="world-builder-map" class="observer-world-map" viewBox="0 0 600 300" role="img" aria-label="World node map editor"></svg>
+            <div class="world-builder-actions">
+              <button id="wb-btn-add-location" class="btn btn-sm">+ Add Location</button>
+              <button id="wb-btn-delete-location" class="btn btn-sm" disabled>Delete Selected</button>
+              <span id="wb-map-revision" class="sub-text" style="margin-left:auto">Revision: 1</span>
+            </div>
+          </div>
+
+          <!-- Locations Tab -->
+          <div id="wtab-content-locations" class="world-tab-content hidden">
+            <div id="wb-location-list" class="location-list"></div>
+            <div class="world-builder-actions">
+              <button id="wb-btn-new-location" class="btn btn-sm">+ New Location</button>
+            </div>
+            <div id="wb-location-editor" class="hidden" style="margin-top:12px">
+              <h4 id="wb-location-editor-title">Edit Location</h4>
+              <label class="field"><span>ID</span><input id="wb-loc-id" type="text" disabled /></label>
+              <label class="field"><span>Name</span><input id="wb-loc-name" type="text" /></label>
+              <label class="field"><span>Short Description</span><textarea id="wb-loc-desc" rows="2"></textarea></label>
+              <label class="field"><span>Access</span>
+                <select id="wb-loc-access">
+                  <option value="public">Public</option>
+                  <option value="private">Private</option>
+                </select>
+              </label>
+              <label class="field"><span>Grid X</span><input id="wb-loc-gridx" type="number" value="0" /></label>
+              <label class="field"><span>Grid Y</span><input id="wb-loc-gridy" type="number" value="0" /></label>
+              <label class="field"><span>Room Width</span><input id="wb-loc-width" type="number" value="10" /></label>
+              <label class="field"><span>Room Height</span><input id="wb-loc-height" type="number" value="8" /></label>
+              <label class="field"><span>Locked</span>
+                <select id="wb-loc-locked"><option value="false">No</option><option value="true">Yes</option></select>
+              </label>
+              <label class="field"><span>Allowed Key IDs (comma-separated)</span><input id="wb-loc-keys" type="text" /></label>
+              <div class="sub-label">Population Schedule (24 hours, 0–10)</div>
+              <div id="wb-loc-pop" class="pop-schedule"></div>
+              <div class="sub-label">Objects</div>
+              <div id="wb-loc-objects"></div>
+              <button id="wb-obj-add" class="btn btn-xs">+ Add Object</button>
+              <div class="world-builder-actions" style="margin-top:10px">
+                <button id="wb-loc-save" class="btn btn-primary btn-sm">Save Location</button>
+                <button id="wb-loc-cancel" class="btn btn-sm">Cancel</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Connections Tab -->
+          <div id="wtab-content-connections" class="world-tab-content hidden">
+            <div id="wb-connection-list" class="location-list"></div>
+            <div class="world-builder-actions">
+              <button id="wb-btn-new-connection" class="btn btn-sm">+ New Connection</button>
+            </div>
+            <div id="wb-connection-editor" class="hidden" style="margin-top:12px">
+              <h4 id="wb-connection-editor-title">Edit Connection</h4>
+              <label class="field"><span>ID</span><input id="wb-conn-id" type="text" disabled /></label>
+              <label class="field"><span>From Location</span><select id="wb-conn-from"></select></label>
+              <label class="field"><span>To Location</span><select id="wb-conn-to"></select></label>
+              <label class="field"><span>Type</span>
+                <select id="wb-conn-type">
+                  <option value="interior">Interior (1m)</option>
+                  <option value="building">Building (2m)</option>
+                  <option value="outdoor">Outdoor (5m)</option>
+                  <option value="long_distance">Long Distance (30m)</option>
+                  <option value="special">Special (1m)</option>
+                </select>
+              </label>
+              <label class="field"><span>Travel Minutes</span><input id="wb-conn-travel" type="number" value="1" min="1" /></label>
+              <label class="field"><span>Bidirectional</span>
+                <select id="wb-conn-bidi"><option value="true">Yes</option><option value="false">No (one-way)</option></select>
+              </label>
+              <div class="world-builder-actions" style="margin-top:10px">
+                <button id="wb-conn-save" class="btn btn-primary btn-sm">Save Connection</button>
+                <button id="wb-conn-cancel" class="btn btn-sm">Cancel</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Doors Tab -->
+          <div id="wtab-content-doors" class="world-tab-content hidden">
+            <p class="muted">Doors are automatically created from connections. Select a location to see its doors.</p>
+            <label class="field"><span>Location</span><select id="wb-door-location"></select></label>
+            <div id="wb-door-list" class="location-list"></div>
+          </div>
+
+          <!-- Lorebook Tab -->
+          <div id="wtab-content-lorebook" class="world-tab-content hidden">
+            <div id="wb-lorebook-list" class="location-list"></div>
+            <div class="world-builder-actions">
+              <button id="wb-btn-new-lorebook" class="btn btn-sm">+ New Lorebook Entry</button>
+            </div>
+            <div id="wb-lorebook-editor" class="hidden" style="margin-top:12px">
+              <h4 id="wb-lorebook-editor-title">Edit Lorebook Entry</h4>
+              <label class="field"><span>ID</span><input id="wb-lb-id" type="text" disabled /></label>
+              <label class="field"><span>Title</span><input id="wb-lb-title" type="text" /></label>
+              <label class="field"><span>Content</span><textarea id="wb-lb-content" rows="4"></textarea></label>
+              <label class="field"><span>Category</span>
+                <select id="wb-lb-category">
+                  <option value="world">World</option>
+                  <option value="location">Location</option>
+                  <option value="character">Character</option>
+                </select>
+              </label>
+              <label class="field"><span>Keywords (comma-separated)</span><input id="wb-lb-keywords" type="text" /></label>
+              <label class="field"><span>Aliases (comma-separated)</span><input id="wb-lb-aliases" type="text" /></label>
+              <label class="field"><span>Exclusions (comma-separated)</span><input id="wb-lb-exclusions" type="text" /></label>
+              <label class="field"><span>Access Tags (comma-separated)</span><input id="wb-lb-accesstags" type="text" /></label>
+              <label class="field"><span>Classified</span>
+                <select id="wb-lb-classified"><option value="false">No</option><option value="true">Yes</option></select>
+              </label>
+              <div class="world-builder-actions" style="margin-top:10px">
+                <button id="wb-lb-save" class="btn btn-primary btn-sm">Save Lorebook Entry</button>
+                <button id="wb-lb-cancel" class="btn btn-sm">Cancel</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Validation Tab -->
+          <div id="wtab-content-validation" class="world-tab-content hidden">
+            <div class="world-builder-actions">
+              <button id="wb-btn-run-validation" class="btn btn-primary btn-sm">Run Validation</button>
+            </div>
+            <div id="wb-validation-results" class="debug-mono" style="margin-top:10px"></div>
+          </div>
+
+          <!-- Templates Tab -->
+          <div id="wtab-content-templates" class="world-tab-content hidden">
+            <p class="muted">Starter templates for quick world setup. Click to add to the current world.</p>
+            <div id="wb-templates-list" class="location-list"></div>
+          </div>
+
+          <!-- Generate Tab -->
+          <div id="wtab-content-generate" class="world-tab-content hidden">
+            <p class="muted">Procedurally generate world content as a draft. The draft never modifies the live world until you accept it.</p>
+            <label class="field"><span>Generation Mode</span>
+              <select id="wb-gen-mode">
+                <option value="location">Single Location</option>
+                <option value="full_world">Full World (5–8 locations)</option>
+              </select>
+            </label>
+            <label class="field"><span>Theme / Setting</span><input id="wb-gen-theme" type="text" placeholder="e.g. medieval fantasy, cyberpunk city, space station" /></label>
+            <label class="field"><span>Seed (leave empty for random)</span><input id="wb-gen-seed" type="text" placeholder="e.g. 42, my-seed" /></label>
+            <label class="field"><span>Target Location (for single-location mode)</span><input id="wb-gen-target" type="text" placeholder="Leave empty to create new" /></label>
+            <div class="world-builder-actions">
+              <button id="wb-btn-generate" class="btn btn-primary btn-sm">Generate Draft</button>
+              <button id="wb-btn-clear-draft" class="btn btn-sm">Clear Draft</button>
+            </div>
+            <div id="wb-draft-preview" class="hidden" style="margin-top:12px">
+              <h4>Draft Preview</h4>
+              <div id="wb-draft-content" class="debug-mono"></div>
+              <div id="wb-draft-validation" style="margin-top:8px"></div>
+              <div class="world-builder-actions" style="margin-top:10px">
+                <button id="wb-btn-accept-draft" class="btn btn-primary btn-sm">Accept Draft</button>
+                <button id="wb-btn-reject-draft" class="btn btn-sm">Reject Draft</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Import/Export Tab -->
+          <div id="wtab-content-import-export" class="world-tab-content hidden">
+            <p class="muted">Export the current world or preset for sharing. Import a previously exported world package or preset.</p>
+            <h4>Export</h4>
+            <div class="world-builder-actions">
+              <button id="wb-btn-export-world" class="btn btn-sm">Export World JSON</button>
+              <button id="wb-btn-export-preset" class="btn btn-sm">Export Preset JSON</button>
+            </div>
+            <h4 style="margin-top:14px">Import World Package</h4>
+            <label class="field"><span>World JSON File</span><input id="wb-import-world-file" type="file" accept=".json,application/json" /></label>
+            <div id="wb-import-world-status" class="muted" role="status"></div>
+            <h4 style="margin-top:14px">Import Preset</h4>
+            <label class="field"><span>Preset JSON File</span><input id="wb-import-preset-file" type="file" accept=".json,application/json" /></label>
+            <div id="wb-import-preset-status" class="muted" role="status"></div>
+          </div>
+        <div class="modal-footer">
+          <button id="wb-btn-export" class="btn btn-sm">Export World JSON</button>
+          <button id="wb-btn-close" class="btn btn-primary">Done</button>
+        </div>
+      </section>
+    </div>
+
     <!-- Settings Modal -->
     <div id="settings-modal" class="modal-backdrop hidden">
       <div class="modal-card">
@@ -245,7 +455,7 @@
             <span id="secure-key-status" class="sub-text" aria-live="polite"></span>
           </div>
           <p class="privacy-note">
-            Note: In Live mode, prompts containing character cards, visible scene events, and your message are sent to the configured endpoint. Recent prompt and response logs are kept in this browser for 7 days and are not included in saves. Desktop builds encrypt saved API keys with OS-backed secure storage.
+            Note: In Live mode, prompts containing character cards, visible scene events, and your message are sent to the configured endpoint. Recent prompt and response logs are kept in this browser for 7 days and are not included in saves. Desktop builds encrypt saved API keys with OS-backed secure storage (Windows DPAPI / macOS Keychain / Linux libsecret); the key never leaves your device and is tied to your user account.
           </p>
         </div>
         <div class="modal-footer">

@@ -16,3 +16,5 @@ export * from './dialogue/conversation.js';
 export * from './perception/visibility-filter.js';
 export * from './memory/memory-manager.js';
 export * from './memory/extraction.js';
+export * from './narrator/narrator.js';
+export * from './dialogue/interaction.js';

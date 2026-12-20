@@ -1,4 +1,4 @@
-import type { EventLog, SimEvent } from '../state/event-log.js';
+import type { EventLog, EventVisibility, ImportanceTier, SimEvent } from '../state/event-log.js';
 import type { TrackerStore } from '../state/tracker-store.js';
 import type { ToolRegistry } from '../tools/registry.js';
 import type { WorldGraph } from '../world/world-graph.js';
@@ -34,7 +34,8 @@ export interface PipelineDeps {
  * Guarantees idempotency and ensures failed validations leave trackers untouched.
  */
 export class TurnTransactionPipeline {
-  private readonly seenKeys = new Set<string>();
+  /** A key is claimed on first receipt — including rejected proposals — so a retry cannot re-run it. */
+  private readonly keyOutcomes = new Map<string, TransactionResult>();
   private readonly rejections: Array<{ txId: string; actorId: string; tool: string; reason: string }> = [];
 
   constructor(private readonly deps: PipelineDeps) {}
@@ -44,9 +45,10 @@ export class TurnTransactionPipeline {
   }
 
   execute(proposal: ToolProposal): TransactionResult {
-    // Idempotency check
-    if (this.seenKeys.has(proposal.idempotencyKey)) {
-      return { status: 'duplicate', txId: proposal.txId };
+    // Idempotency check: every key is claimed on first receipt, whatever the outcome.
+    const previous = this.keyOutcomes.get(proposal.idempotencyKey);
+    if (previous) {
+      return { ...previous, status: 'duplicate', txId: proposal.txId };
     }
 
     // Phase 1 & 2: Validation
@@ -76,19 +78,39 @@ export class TurnTransactionPipeline {
     let summary = `${actor.characterId} performed ${proposal.tool}.`;
     let locationId = actor.locationId;
     let participants = [actor.characterId];
+    let visibility: EventVisibility = 'public';
+    const importanceByTool: Record<string, ImportanceTier> = {
+      do_here: 'trivial', wake: 'minor', wakeful: 'minor', wait: 'trivial',
+      sleep: 'significant', give_item: 'significant', take_item: 'significant'
+    };
+    const importance: ImportanceTier = importanceByTool[proposal.tool] ?? 'normal';
 
     if (proposal.tool === 'move') {
       const targetLocationId = String(proposal.args['toLocationId'] ?? proposal.args['locationId'] ?? '');
       const check = this.deps.world.canEnter(actor.locationId, targetLocationId, actor.keys, {
         isPlayer: proposal.isPlayer,
-        minuteOfDay: proposal.simMinutes % 1440
+        minuteOfDay: proposal.simMinutes % 1440,
+        allowMultiHop: true
       });
       if (!check.allowed) {
         return this.reject(proposal, check.reason ?? 'Movement denied.');
       }
+      const path = this.deps.world.findPath(actor.locationId, targetLocationId);
+      if (path && path.totalMinutes > 0) {
+        this.deps.world.scheduleArrival(
+          actor.characterId,
+          actor.locationId,
+          targetLocationId,
+          proposal.simMinutes,
+          proposal.simMinutes + path.totalMinutes,
+          path.totalMinutes
+        );
+      }
       this.deps.trackers.moveCharacter(actor.characterId, targetLocationId);
       locationId = targetLocationId;
-      summary = `${actor.characterId} moved from ${actor.locationId} to ${targetLocationId}.`;
+      summary = path && path.locationIds.length > 2
+        ? `${actor.characterId} traveled from ${actor.locationId} via ${path.locationIds.slice(1, -1).join(', ')} to ${targetLocationId} (${path.totalMinutes} min).`
+        : `${actor.characterId} moved from ${actor.locationId} to ${targetLocationId}.`;
     } else if (proposal.tool === 'give_item') {
       const toCharacterId = String(proposal.args['toCharacterId'] ?? '');
       const itemId = String(proposal.args['itemId'] ?? '');
@@ -125,8 +147,26 @@ export class TurnTransactionPipeline {
       const x = Number(proposal.args['x']); const y = Number(proposal.args['y']);
       if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) return this.reject(proposal, 'Room position must be normalized between 0 and 1.');
       summary = `${actor.characterId} moved within ${locationId} to (${x.toFixed(2)}, ${y.toFixed(2)}).`;
+    } else if (proposal.tool === 'talk') {
+      const text = String(proposal.args['text'] ?? '').trim();
+      if (!text) return this.reject(proposal, 'Speech text is required.');
+      const targetCharacterId = String(proposal.args['targetCharacterId'] ?? '').trim();
+      if (targetCharacterId) {
+        const target = this.deps.trackers.getCharacter(targetCharacterId);
+        if (!target) return this.reject(proposal, `Unknown target character "${targetCharacterId}".`);
+        if (target.locationId !== actor.locationId) {
+          return this.reject(proposal, `${targetCharacterId} is not in the same location.`);
+        }
+        participants = [actor.characterId, targetCharacterId];
+      }
+      summary = targetCharacterId
+        ? `${actor.characterId} said to ${targetCharacterId}: ${text}`
+        : `${actor.characterId} said: ${text}`;
     } else if (proposal.tool === 'do_here') {
-      summary = `${actor.characterId} attempted an action here: ${String(proposal.args['description'] ?? 'look around')}.`;
+      const narratedSummary = proposal.args['summary'];
+      summary = typeof narratedSummary === 'string' && narratedSummary.trim()
+        ? narratedSummary.trim()
+        : `${actor.characterId} attempted an action here: ${String(proposal.args['description'] ?? 'look around')}.`;
     } else if (proposal.tool === 'change_outfit') {
       const outfit = String(proposal.args['outfit'] ?? '').trim();
       if (!outfit) return this.reject(proposal, 'An outfit description is required.');
@@ -151,14 +191,15 @@ export class TurnTransactionPipeline {
       locationId,
       participants,
       witnesses,
-      visibility: 'public',
-      importance: 'normal',
+      visibility,
+      importance,
       summary,
       payload: proposal.args
     });
 
-    this.seenKeys.add(proposal.idempotencyKey);
-    return { status: 'committed', txId: proposal.txId, event };
+    const result: TransactionResult = { status: 'committed', txId: proposal.txId, event };
+    this.keyOutcomes.set(proposal.idempotencyKey, result);
+    return result;
   }
 
   private reject(proposal: ToolProposal, reason: string): TransactionResult {
@@ -168,6 +209,8 @@ export class TurnTransactionPipeline {
       tool: proposal.tool,
       reason
     });
-    return { status: 'rejected', txId: proposal.txId, reason };
+    const result: TransactionResult = { status: 'rejected', txId: proposal.txId, reason };
+    this.keyOutcomes.set(proposal.idempotencyKey, result);
+    return result;
   }
 }

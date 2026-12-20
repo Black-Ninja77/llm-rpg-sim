@@ -5,7 +5,7 @@ import type { WorldGraph } from '../world/world-graph.js';
 export interface ScheduleValidationError {
   itemIndex: number;
   time: string;
-  code: 'unknown_location' | 'unknown_tool' | 'time_order' | 'locked_no_key' | 'unreachable';
+  code: 'unknown_location' | 'unknown_tool' | 'time_order' | 'locked_no_key' | 'unreachable' | 'travel_time' | 'key_lost';
   message: string;
 }
 
@@ -67,8 +67,25 @@ export function validateDailySchedule(
           });
         }
       }
-      if (prevLocation && prevLocation !== item.location && !options.world.findConnection(prevLocation, item.location)) {
-        warnings.push(`No direct connection from "${prevLocation}" to "${item.location}" at ${item.time}.`);
+      if (prevLocation && prevLocation !== item.location) {
+        const connection = options.world.findConnection(prevLocation, item.location);
+        if (connection) {
+          if (prevMinutes >= 0 && mins - prevMinutes < connection.travelMinutes) {
+            errors.push({
+              itemIndex: i,
+              time: item.time,
+              code: 'travel_time',
+              message: `Only ${mins - prevMinutes} min between "${prevLocation}" and "${item.location}", but travel takes ${connection.travelMinutes} min.`
+            });
+          }
+        } else if (!options.world.findPath(prevLocation, item.location)) {
+          errors.push({
+            itemIndex: i,
+            time: item.time,
+            code: 'unreachable',
+            message: `No path from "${prevLocation}" to "${item.location}" at ${item.time}.`
+          });
+        }
       }
       prevLocation = item.location;
     }
@@ -126,4 +143,40 @@ export function resolveScheduleWithFallback(
     source: 'generic_template',
     validation: validateDailySchedule(generic, validateOpts)
   };
+}
+
+/**
+ * Revalidation hook for key/world changes mid-day: flags later items whose
+ * location became unreachable because a held key was transferred away.
+ */
+export function revalidateScheduleAfterKeyChange(
+  schedule: DailySchedule,
+  options: {
+    world: WorldGraph;
+    tools: ToolRegistry;
+    ownedKeys: string[];
+    previousOwnedKeys: string[];
+    startLocationId?: string;
+  }
+): ScheduleValidationResult {
+  const result = validateDailySchedule(schedule, options);
+  for (let i = 0; i < schedule.items.length; i++) {
+    const item = schedule.items[i]!;
+    const minuteOfDay = timeToMinutes(item.time);
+    if (!options.world.isLocationLocked(item.location, minuteOfDay)) continue;
+    const location = options.world.getLocation(item.location);
+    if (!location) continue;
+    const hadKey = location.lock.allowedKeyIds.some((key) => options.previousOwnedKeys.includes(key));
+    const hasKey = location.lock.allowedKeyIds.some((key) => options.ownedKeys.includes(key));
+    if (hadKey && !hasKey) {
+      result.errors.push({
+        itemIndex: i,
+        time: item.time,
+        code: 'key_lost',
+        message: `Key for "${item.location}" was transferred away; item at ${item.time} is now unreachable.`
+      });
+    }
+  }
+  result.valid = result.errors.length === 0;
+  return result;
 }

@@ -39,13 +39,31 @@ export class NamelessRoster {
 /**
  * Executes due daily schedule items with ZERO LLM calls.
  */
+let nextRunnerId = 1;
+
 export class ZeroLlmScheduleRunner {
+  private readonly instanceId = `runner-${nextRunnerId++}`;
   private readonly schedules = new Map<string, DailySchedule>();
   private readonly executedKeys = new Set<string>();
   private readonly frozenCharacters = new Set<string>();
+  private readonly retryCounts = new Map<string, number>();
+  private maxRetries = 2;
+
+  setMaxRetries(count: number): void {
+    this.maxRetries = Math.max(0, Math.floor(count));
+  }
 
   setSchedule(characterId: string, schedule: DailySchedule): void {
     this.schedules.set(characterId, schedule);
+  }
+
+  getSchedules(): Array<[string, DailySchedule]> {
+    return [...this.schedules.entries()].map(([id, schedule]) => [id, structuredClone(schedule)]);
+  }
+
+  restoreSchedules(schedules: Array<[string, DailySchedule]>): void {
+    this.schedules.clear();
+    for (const [id, schedule] of schedules) this.schedules.set(id, structuredClone(schedule));
   }
 
   setFrozen(characterId: string, frozen: boolean): void {
@@ -73,11 +91,10 @@ export class ZeroLlmScheduleRunner {
         // Move first if needed. Do not execute the scheduled activity if entry fails.
         const actor = trackers.getCharacter(characterId);
         if (!actor) continue;
-        this.executedKeys.add(key);
         if (actor.status === 'asleep' && item.activity.tool !== 'sleep') {
           results.push(pipeline.execute({
-            txId: `sched-wake-${key}`,
-            idempotencyKey: `sched-wake-${key}`,
+            txId: `sched-wake-${this.instanceId}-${key}`,
+            idempotencyKey: `sched-wake-${this.instanceId}-${key}`,
             actorId: characterId,
             tool: 'wake',
             args: {},
@@ -85,26 +102,37 @@ export class ZeroLlmScheduleRunner {
           }));
         }
         if (actor.locationId !== item.location) {
+          const attempt = (this.retryCounts.get(key) ?? 0) + 1;
           const movement = pipeline.execute({
-            txId: `sched-move-${key}`,
-            idempotencyKey: `sched-move-${key}`,
+            txId: `sched-move-${this.instanceId}-${key}-r${attempt}`,
+            idempotencyKey: `sched-move-${this.instanceId}-${key}-r${attempt}`,
             actorId: characterId,
             tool: 'move',
             args: { toLocationId: item.location },
             simMinutes: currentSimMinutes
           });
           results.push(movement);
-          if (movement.status !== 'committed') continue;
+          if (movement.status !== 'committed') {
+            // Retry-with-reason on later ticks; after the cap, log the skip and move on.
+            if (attempt <= this.maxRetries) this.retryCounts.set(key, attempt);
+            else {
+              this.executedKeys.add(key);
+              this.retryCounts.delete(key);
+            }
+            continue;
+          }
+          this.retryCounts.delete(key);
         }
 
         results.push(pipeline.execute({
-            txId: `sched-act-${key}`,
-            idempotencyKey: `sched-act-${key}`,
+            txId: `sched-act-${this.instanceId}-${key}`,
+            idempotencyKey: `sched-act-${this.instanceId}-${key}`,
             actorId: characterId,
             tool: item.activity.tool,
             args: item.activity.args ?? {},
             simMinutes: currentSimMinutes
           }));
+        this.executedKeys.add(key);
       }
     }
     return results;

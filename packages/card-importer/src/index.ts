@@ -9,7 +9,18 @@ export interface CardImportWarning {
   excerpt?: string;
 }
 
+export type DiffChangeType = 'added' | 'changed' | 'removed';
+
+export interface CardDiffEntry {
+  field: string;
+  change: DiffChangeType;
+  from?: string;
+  to?: string;
+}
+
 export interface ImportedCharacterCard {
+  /** Unique identifier for this card instance (assigned by the library). */
+  id: string;
   name: string;
   description: string;
   personality: string;
@@ -86,6 +97,7 @@ export function importSillyTavernCard(raw: Record<string, unknown>, options?: { 
   const userControlWarnings = warnings.filter((warning) => warning.code === 'USER_CONTROL_INSTRUCTION').map((warning) => warning.message);
 
   return {
+    id: crypto.randomUUID(),
     name,
     description: resolveCardMacros(stringField(data, 'description'), userName, name),
     personality: resolveCardMacros(stringField(data, 'personality'), userName, name),
@@ -107,7 +119,7 @@ export function importSillyTavernCard(raw: Record<string, unknown>, options?: { 
 }
 
 /** Reads the standard SillyTavern PNG tEXt `chara` chunk (base64 encoded JSON). */
-export function importSillyTavernPng(bytes: Uint8Array, options?: { userName?: string }): ImportedCharacterCard {
+export async function importSillyTavernPng(bytes: Uint8Array, options?: { userName?: string }): Promise<ImportedCharacterCard> {
   const signature = [137, 80, 78, 71, 13, 10, 26, 10];
   if (bytes.length < 8 || signature.some((value, index) => bytes[index] !== value)) throw new Error('File is not a valid PNG.');
   let offset = 8;
@@ -137,8 +149,88 @@ export function importSillyTavernPng(bytes: Uint8Array, options?: { userName?: s
         }
       }
     }
+    if (type === 'zTXt') {
+      const payload = bytes.subarray(dataStart, end);
+      const separator = payload.indexOf(0);
+      if (separator >= 0) {
+        const keyword = new TextDecoder('latin1').decode(payload.subarray(0, separator));
+        if (keyword.toLowerCase() === 'chara') {
+          const compressionMethod = payload[separator + 1];
+          if (compressionMethod !== 0) {
+            offset = end + 4;
+            continue;
+          }
+          const compressed = payload.subarray(separator + 2);
+          let decompressed: Uint8Array;
+          try { decompressed = await decompressZlib(compressed); }
+          catch {
+            offset = end + 4;
+            continue;
+          }
+          let json: unknown;
+          try { json = JSON.parse(new TextDecoder().decode(decompressed)); }
+          catch { throw new Error('PNG chara metadata (zTXt) does not contain valid JSON.'); }
+          const record = asRecord(json);
+          if (!record) throw new Error('PNG chara metadata (zTXt) must contain a JSON object.');
+          return importSillyTavernCard(record, options);
+        }
+      }
+    }
     offset = end + 4;
     if (type === 'IEND') break;
   }
   throw new Error('PNG does not contain a SillyTavern "chara" metadata chunk.');
+}
+
+/** Decompress zlib data using the browser's DecompressionStream API. */
+function decompressZlib(data: Uint8Array): Promise<Uint8Array> {
+  return new Promise((resolve, reject) => {
+    if (typeof DecompressionStream === 'undefined') {
+      reject(new Error('zTXt decompression requires DecompressionStream'));
+      return;
+    }
+    const ds = new DecompressionStream('deflate-raw');
+    const reader = ds.readable.getReader();
+    const writer = ds.writable.getWriter();
+    const chunks: Uint8Array[] = [];
+    const buffer = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+    writer.write(buffer).then(() => writer.close()).catch(reject);
+    function readChunk(): Promise<void> {
+      return reader.read().then(({ done, value }) => {
+        if (done) {
+          const total = chunks.reduce((a, b) => a + b.length, 0) + (value?.length ?? 0);
+          const result = new Uint8Array(total);
+          let pos = 0;
+          for (const chunk of chunks) { result.set(chunk, pos); pos += chunk.length; }
+          if (value) { result.set(value, pos); }
+          resolve(result);
+          return;
+        }
+        chunks.push(value);
+        return readChunk();
+      }).catch(reject);
+    }
+    readChunk().catch(reject);
+  });
+}
+
+/** Compares two character cards and returns a list of field-level differences. */
+export function diffCards(a: ImportedCharacterCard, b: ImportedCharacterCard): CardDiffEntry[] {
+  const fields: Array<keyof ImportedCharacterCard> = [
+    'name', 'description', 'personality', 'scenario', 'firstMes',
+    'mesExample', 'systemPrompt', 'postHistoryInstructions',
+    'tags', 'appearanceTags', 'homeLocationId', 'scheduleHints',
+    'lorebookEntries'
+  ];
+  const diffs: CardDiffEntry[] = [];
+  for (const field of fields) {
+    const valA = a[field];
+    const valB = b[field];
+    const strA = typeof valA === 'string' ? valA : JSON.stringify(valA);
+    const strB = typeof valB === 'string' ? valB : JSON.stringify(valB);
+    if (strA !== strB) {
+      diffs.push({ field: String(field), change: strA === '' ? 'added' : strB === '' ? 'removed' : 'changed', from: strA, to: strB });
+    }
+  }
+  return diffs;
 }

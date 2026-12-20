@@ -5,3 +5,6 @@ export * from './info-panel.js';
 export * from './observer-mode.js';
 export * from './observability.js';
 export * from './layout-persistence.js';
+export * from './card-library.js';
+export * from './card-editor.js';
+export * from './card-diff.js';

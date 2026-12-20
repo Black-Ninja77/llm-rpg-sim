@@ -32,10 +32,12 @@ describe('T4-01 Visibility filter & importance retention', () => {
     }
   ];
 
-  it('prevents Room B agent from seeing Room A or secret events', () => {
+  it('prevents Room B agent from seeing Room A or secrets of others', () => {
     expect(filterEventsForObserver(events, 'clara')).toHaveLength(0);
     expect(filterEventsForObserver(events, 'bob')).toHaveLength(1);
-    expect(filterEventsForObserver(events, 'alice')).toHaveLength(1); // secret never leaks
+    // The author can recall its own secret; it never leaks to non-participants.
+    expect(filterEventsForObserver(events, 'alice')).toHaveLength(2);
+    expect(filterEventsForObserver(events, 'alice').some((e) => e.visibility === 'secret')).toBe(true);
   });
 
   it('marks significant+ events for retention', () => {

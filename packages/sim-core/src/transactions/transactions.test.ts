@@ -99,4 +99,68 @@ describe('T1-04 ToolRegistry & TurnTransactionPipeline', () => {
     expect(dup.status).toBe('duplicate');
     expect(events.getAll()).toHaveLength(1);
   });
+
+  it('claims an idempotency key even when the first proposal is rejected', () => {
+    const tools = new ToolRegistry();
+    const world = new WorldGraph(
+      [
+        {
+          id: 'lobby',
+          name: 'Lobby',
+          access: 'public',
+          populationSchedule: Array(24).fill(1),
+          lock: { isLocked: false, allowedKeyIds: [] },
+          objects: []
+        },
+        {
+          id: 'vault',
+          name: 'Vault',
+          access: 'private',
+          populationSchedule: Array(24).fill(0),
+          lock: { isLocked: true, allowedKeyIds: [] },
+          objects: []
+        }
+      ],
+      [
+        {
+          id: 'e1',
+          fromLocationId: 'lobby',
+          toLocationId: 'vault',
+          bidirectional: true,
+          type: 'interior',
+          travelMinutes: 1
+        }
+      ]
+    );
+    const trackers = new TrackerStore();
+    trackers.setCharacter({
+      characterId: 'alice',
+      version: 0,
+      locationId: 'lobby',
+      outfit: 'casual',
+      inventory: [],
+      keys: [],
+      status: 'awake',
+      relationships: {},
+      dailyRewriteCount: 0,
+      scheduleOverrides: []
+    });
+    const events = new EventLog();
+    const pipeline = new TurnTransactionPipeline({ tools, world, trackers, events });
+    const proposal = {
+      idempotencyKey: 'one-shot-key',
+      actorId: 'alice',
+      tool: 'move',
+      args: { toLocationId: 'vault' },
+      simMinutes: 1
+    };
+
+    expect(pipeline.execute({ ...proposal, txId: 'tx-a' }).status).toBe('rejected');
+    world.setLocationLocked('vault', false);
+    const retry = pipeline.execute({ ...proposal, txId: 'tx-b' });
+    expect(retry.status).toBe('duplicate');
+    expect(retry.reason).toContain('locked');
+    expect(trackers.getCharacter('alice')?.locationId).toBe('lobby');
+    expect(events.getAll()).toHaveLength(0);
+  });
 });

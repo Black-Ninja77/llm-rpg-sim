@@ -54,4 +54,15 @@ export class MemoryManager {
   getBanks(characterId: string): MemoryBankEntry[] {
     return (this.banks.get(characterId) ?? []).map((e) => ({ ...e }));
   }
+
+  /** Restores banked summaries from a save without applying the summarization cooldown. */
+  restoreBanks(entries: MemoryBankEntry[]): void {
+    for (const entry of entries) {
+      const list = this.banks.get(entry.characterId) ?? [];
+      list.push({ ...entry, sourceEventSeqs: [...entry.sourceEventSeqs] });
+      this.banks.set(entry.characterId, list);
+      const last = this.lastSummarizedAt.get(entry.characterId) ?? -Infinity;
+      this.lastSummarizedAt.set(entry.characterId, Math.max(last, entry.createdAtSimMinutes));
+    }
+  }
 }

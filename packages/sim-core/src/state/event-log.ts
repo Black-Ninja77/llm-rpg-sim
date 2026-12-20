@@ -1,3 +1,5 @@
+import { filterEventsForObserver, mustRetainEvent } from '../perception/visibility-filter.js';
+
 export type EventVisibility = 'public' | 'private' | 'secret' | 'system';
 
 export type ImportanceTier = 'trivial' | 'minor' | 'normal' | 'significant' | 'critical';
@@ -23,6 +25,7 @@ export type NewSimEvent = Omit<SimEvent, 'seq'>;
  */
 export class EventLog {
   private readonly events: SimEvent[] = [];
+  private readonly archivedSeqs = new Set<number>();
   private nextSeq = 1;
 
   append(event: NewSimEvent): SimEvent {
@@ -46,20 +49,38 @@ export class EventLog {
   }
 
   getWitnessedBy(characterId: string): SimEvent[] {
-    return this.events.filter(
-      (e) =>
-        e.visibility !== 'secret' &&
-        (e.witnesses.includes(characterId) || e.participants.includes(characterId))
-    );
+    return filterEventsForObserver(this.events, characterId);
   }
 
-  restore(events: SimEvent[]): void {
+  /** Marks events as archived after a summary has committed. Retained tiers are never archived. */
+  archive(seqs: number[]): void {
+    for (const seq of seqs) {
+      const event = this.events.find((e) => e.seq === seq);
+      if (event && !mustRetainEvent(event)) this.archivedSeqs.add(seq);
+    }
+  }
+
+  isArchived(seq: number): boolean {
+    return this.archivedSeqs.has(seq);
+  }
+
+  getUnarchived(): SimEvent[] {
+    return this.events.filter((e) => !this.archivedSeqs.has(e.seq));
+  }
+
+  getArchivedSeqs(): number[] {
+    return [...this.archivedSeqs];
+  }
+
+  restore(events: SimEvent[], archivedSeqs: number[] = []): void {
     this.events.length = 0;
+    this.archivedSeqs.clear();
     let maxSeq = 0;
     for (const e of events) {
       this.events.push(structuredClone(e));
       if (e.seq > maxSeq) maxSeq = e.seq;
     }
+    for (const seq of archivedSeqs) this.archivedSeqs.add(seq);
     this.nextSeq = maxSeq + 1;
   }
 }

@@ -34,6 +34,28 @@ describe('T1-03 EventLog & TrackerStore', () => {
     expect(e2.seq).toBe(2);
     expect(log.getWitnessedBy('clara')).toHaveLength(1);
     expect(log.getWitnessedBy('clara')[0]?.seq).toBe(1);
+    // A secret is known to its author but never leaks to non-participants.
+    expect(log.getWitnessedBy('alice')).toHaveLength(2);
+    expect(log.getWitnessedBy('alice').some((e) => e.visibility === 'secret')).toBe(true);
+    expect(log.getWitnessedBy('bob').some((e) => e.visibility === 'secret')).toBe(false);
+  });
+
+  it('archives ordinary events but always retains significant+ ones', () => {
+    const log = new EventLog();
+    const minor = log.append({
+      txId: 't1', simMinutes: 1, type: 'wait', locationId: 'cafe',
+      participants: ['alice'], witnesses: ['alice'], visibility: 'public',
+      importance: 'trivial', summary: 'waited', payload: {}
+    });
+    const major = log.append({
+      txId: 't2', simMinutes: 2, type: 'give_item', locationId: 'cafe',
+      participants: ['alice', 'bob'], witnesses: ['alice', 'bob'], visibility: 'public',
+      importance: 'significant', summary: 'gave a token', payload: {}
+    });
+    log.archive([minor.seq, major.seq]);
+    expect(log.isArchived(minor.seq)).toBe(true);
+    expect(log.isArchived(major.seq)).toBe(false);
+    expect(log.getUnarchived().map((e) => e.seq)).toEqual([major.seq]);
   });
 
   it('prevents duplicate/invalid item transfers and checks tracker versions', () => {

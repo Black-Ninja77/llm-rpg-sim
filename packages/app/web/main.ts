@@ -1,4 +1,5 @@
-import { parseEndpointProfile, parseScheduleYaml, parseWorldPackage, type DailySchedule, type WorldPackage } from '@rpg-sim/content-schemas';
+import { parseEndpointProfile, parseScheduleYaml, parseWorldPackage, type DailySchedule, type WorldPackage, type ShareablePreset, type LocationDef, type ConnectionDef, type LorebookEntry, exportWorldPackageJson, importWorldPackageJson, exportPresetJson, importPresetJson } from '@rpg-sim/content-schemas';
+import { validateWorldPackage, type WorldValidationIssue } from '@rpg-sim/sim-core';
 import { PlayableAppController } from '../src/app-controller.js';
 import { formatSimTime } from '@rpg-sim/sim-core';
 import { computeDeterministicSceneLayout, type SceneTokenInput } from '../src/scene-layout.js';
@@ -52,6 +53,7 @@ let promptRetentionDays: 1 | 7 | 30 = (() => {
 })();
 const promptScheduler = new PriorityCallScheduler();
 const pendingCallIds = new Set<string>();
+const pendingCatchUps = new Set<string>();
 const promptJobs = new Map<string, () => Promise<void>>();
 const activeCallsByScene = new Map<string, number>();
 let activeGenerationId = '';
@@ -62,6 +64,31 @@ const CARD_LIBRARY_KEY = 'rpg-sim-card-library';
 let cardLibrary: CardLibraryEntry[] = loadCardLibrary();
 let activeCardId = '';
 let pendingCardSuggestion: Partial<EditableCardFields> | null = null;
+let inspectorShowingObject = false;
+
+// ── World Builder State (T5-02) ──────────────────────────────────────────────
+let worldBuilderOpen = false;
+let worldBuilderRevision = 1;
+let selectedWorldLocationId = '';
+let selectedWorldConnectionId = '';
+let selectedWorldLorebookId = '';
+let editingLocation: typeof world.locations[number] | null = null;
+let editingConnection: typeof world.connections[number] | null = null;
+let editingLorebook: typeof world.lorebook[number] | null = null;
+let pendingWorldChanges: Partial<WorldPackage> | null = null;
+const nodePositions = new Map<string, { x: number; y: number }>();
+
+// ── Draft Generation State (T5-03) ───────────────────────────────────────────
+interface WorldDraft {
+  locations: Array<Partial<LocationDef> & { id: string; name: string }>;
+  connections: Array<Partial<ConnectionDef> & { id: string }>;
+  lorebook: Array<Partial<LorebookEntry> & { id: string }>;
+}
+
+let worldDraft: WorldDraft | null = null;
+
+// ── Preset State ─────────────────────────────────────────────────────────────
+let currentPreset: ShareablePreset | null = null;
 
 function loadCardLibrary(): CardLibraryEntry[] {
   try {
@@ -92,7 +119,7 @@ function renderCardLibrary(): void {
   $('btn-save-card').toggleAttribute('disabled', !card);
   $('card-warning-list').innerHTML = card?.warnings.map((warning) => `<div class="card-warning ${warning.code === 'USER_CONTROL_INSTRUCTION' ? 'warning-strong' : ''}"><strong>${escapeHtml(warning.code)}</strong> · ${escapeHtml(warning.message)}${warning.excerpt ? `<pre>${escapeHtml(warning.excerpt)}</pre>` : ''}</div>`).join('') ?? '';
   $('card-original-copy').textContent = card ? JSON.stringify(card.originalCopy, null, 2) : '';
-  $('btn-magic-card').toggleAttribute('disabled', !card || app.settings.noLlmMode || !app.settings.endpointUrl.trim());
+  $('btn-magic-card').removeAttribute('disabled');
   if (!pendingCardSuggestion) $('card-magic-preview').classList.add('hidden');
 }
 
@@ -266,11 +293,26 @@ function renderRoom(): void {
   }).join('');
   $('room-pop-badge').textContent = `Crowd ${population}`;
 
+  // World roster: mirrors all map entities (named characters + ambient) across all locations
+  const allCharacters = [...app.trackers.getAllCharacters()];
+  const allAmbient = (world.worldNpcs ?? []).filter((npc) => npc['category'] === 'ambient');
+  const allEntities = [
+    ...allCharacters.map((c) => ({ id: c.characterId, label: labelFor(c.characterId), role: c.characterId === 'player' ? 'player' : 'named', locationId: c.locationId, inTransit: c.inTransit, status: c.status })),
+    ...allAmbient.map((npc) => ({ id: `ambient:${npc['id']}`, label: String(npc['name'] ?? 'Unknown person'), role: 'ambient', locationId: String(npc['originLocationId']), inTransit: false, status: 'present' }))
+  ];
+  $('world-roster').innerHTML = allEntities.map((entity) => {
+    const loc = world.locations.find((l) => l.id === entity.locationId);
+    const locName = entity.inTransit ? 'in transit' : loc?.name ?? entity.locationId;
+    const icon = entity.status === 'asleep' ? '☾' : entity.status === 'wakeful' ? '!' : entity.inTransit ? '↗' : entity.role === 'ambient' ? '◌' : '●';
+    return `<button class="roster-item" data-character="${escapeHtml(entity.id)}" data-location="${escapeHtml(entity.locationId)}"><span class="roster-name"><span class="avatar-dot" style="background:${entity.role === 'player' ? '#8cb0ff' : entity.role === 'ambient' ? '#b3a4d6' : '#70d6b2'}"></span>${escapeHtml(entity.label)}</span><span class="sub-text">${icon} ${escapeHtml(locName)}${entity.inTransit ? ' · in transit' : ''}</span></button>`;
+  }).join('') || '<span class="muted">No characters in the world yet.</span>';
+
   $('world-locations').innerHTML = world.locations.map((entry) => `<button class="loc-item ${entry.id === locationId ? 'current' : ''}" data-location="${escapeHtml(entry.id)}"><span>${escapeHtml(entry.name)}</span><span class="sub-text">${escapeHtml(entry.access)}</span></button>`).join('');
   renderInspector();
 }
 
 function renderInspector(): void {
+  if (inspectorShowingObject) return;
   const player = app.trackers.getCharacter('player')!;
   const inventory = player.inventory.map((item) => `<span class="chip">${escapeHtml(item.itemId)} ×${item.quantity}</span>`).join('') || '<span class="muted">Empty</span>';
   $('player-outfit').textContent = player.outfit;
@@ -442,6 +484,45 @@ function renderDiagnostics(): void {
     const consequences = sceneEvents.filter((candidate) => candidate.payload['causeEventId'] === String(entry.seq) || candidate.payload['causeEventId'] === entry.txId);
     return `${String(entry.seq).padStart(4, '0')} · ${formatSimTime('2026-12-20', entry.simMinutes).time} · tx ${entry.txId} · ${entry.summary}${causeId ? `\n  caused by event ${String(causeId)}` : ''}${consequences.length ? `\n  led to ${consequences.map((item) => `event ${item.seq}`).join(', ')}` : ''}`;
   }).join('\n') || 'No committed engine events in this scene yet.');
+
+  // Causal event timeline: group events by cause/consequence chains
+  const causalContainer = $('diagnostics-causal');
+  if (causalContainer) {
+    const eventMap = new Map(sceneEvents.map((e) => [String(e.seq), e]));
+    const roots = sceneEvents.filter((e) => !e.payload['causeEventId']);
+    const visited = new Set<string>();
+    let causalHtml = '';
+    function renderChain(entry: typeof sceneEvents[number], depth: number): void {
+      const indent = '  '.repeat(depth);
+      const causeId = entry.payload['causeEventId'];
+      const children = sceneEvents.filter((c) => c.payload['causeEventId'] === String(entry.seq) || c.payload['causeEventId'] === entry.txId);
+      causalHtml += `${indent}${String(entry.seq).padStart(4, '0')} · ${formatSimTime('2026-12-20', entry.simMinutes).time} · ${entry.type} · ${entry.summary}`;
+      if (causeId) causalHtml += ` ← caused by #${causeId}`;
+      causalHtml += '\n';
+      visited.add(String(entry.seq));
+      for (const child of children) {
+        if (!visited.has(String(child.seq))) renderChain(child, depth + 1);
+      }
+    }
+    if (roots.length === 0 && sceneEvents.length > 0) {
+      // All events have causes; pick the oldest as root
+      const oldest = sceneEvents.reduce((a, b) => a.simMinutes < b.simMinutes ? a : b);
+      renderChain(oldest, 0);
+    } else {
+      for (const root of roots) {
+        if (!visited.has(String(root.seq))) renderChain(root, 0);
+      }
+    }
+    // Show any unvisited events as isolated
+    const unvisited = sceneEvents.filter((e) => !visited.has(String(e.seq)));
+    if (unvisited.length > 0) {
+      causalHtml += `\n${indent}${unvisited.length} isolated event(s) not shown above\n`;
+      for (const e of unvisited) {
+        causalHtml += `  ${String(e.seq).padStart(4, '0')} · ${formatSimTime('2026-12-20', e.simMinutes).time} · ${e.type} · ${e.summary}\n`;
+      }
+    }
+    causalContainer.textContent = causalHtml || 'No causal chains to display.';
+  }
   const decisions = app.getFollowDecisionIds();
   const debugCharacters = [...app.trackers.getAllCharacters()].filter((tracker) => tracker.characterId !== 'player');
   const debugSelect = $('debug-character-select') as HTMLSelectElement;
@@ -452,11 +533,26 @@ function renderDiagnostics(): void {
   const freezeButton = $('debug-freeze-schedule') as HTMLButtonElement;
   freezeButton.disabled = !debugCharacterId || !dailySchedules.has(debugCharacterId);
   freezeButton.textContent = debugCharacterId && app.isScheduleFrozen(debugCharacterId) ? 'Resume schedule' : 'Freeze schedule';
-  $('debug-decisions').innerHTML = decisions.map((id) => `<div class="decision-row"><span>${escapeHtml(labelFor(id))} is deciding to follow.</span><button class="btn btn-xs" data-follow-response="follow" data-follow-id="${escapeHtml(id)}">Accept</button><button class="btn btn-xs" data-follow-response="decline" data-follow-id="${escapeHtml(id)}">Decline</button></div>`).join('') || '<span class="muted">No pending decisions.</span>';
+  const decisionCards = app.interaction.getPendingDecisions();
+  $('debug-decisions').innerHTML = [
+    ...decisions.map((id) => `<div class="decision-row"><span>${escapeHtml(labelFor(id))} is deciding to follow.</span><button class="btn btn-xs" data-follow-response="follow" data-follow-id="${escapeHtml(id)}">Accept</button><button class="btn btn-xs" data-follow-response="decline" data-follow-id="${escapeHtml(id)}">Decline</button></div>`),
+    ...decisionCards.map((card) => `<div class="decision-row"><span>${escapeHtml(labelFor(card.characterId))}: ${escapeHtml(card.summary)}</span>${card.options.map((option) => `<button class="btn btn-xs" data-decision-response="${escapeHtml(option)}" data-decision-id="${escapeHtml(card.id)}">${escapeHtml(option)}</button>`).join('')}</div>`)
+  ].join('') || '<span class="muted">No pending decisions.</span>';
+  $('debug-decisions').querySelectorAll<HTMLButtonElement>('[data-decision-response]').forEach((button) => button.addEventListener('click', () => {
+    app.interaction.resolveDecision(button.dataset.decisionId!, button.dataset.decisionResponse!);
+    render(); renderDiagnostics();
+  }));
   $('debug-decisions').querySelectorAll<HTMLButtonElement>('[data-follow-response]').forEach((button) => button.addEventListener('click', () => {
     app.respondToFollowDecision(button.dataset.followId!, button.dataset.followResponse as 'follow' | 'decline'); render(); renderDiagnostics();
   }));
   $('diagnostics-world').textContent = JSON.stringify({ clock: app.clock.getState(), trackers: [...app.trackers.getAllCharacters()], locations: world.locations.map((location) => ({ id: location.id, name: location.name, population: app.world.getPopulationAtHour(location.id, app.clock.format().hour), locked: app.world.isLocationLocked(location.id, app.clock.format().hour * 60 + app.clock.format().minute) })), rejections }, null, 2);
+  renderSaveSelect();
+}
+
+function renderSaveSelect(): void {
+  const select = $('save-load-select') as HTMLSelectElement;
+  const saves = app.listSaves();
+  select.innerHTML = saves.length ? saves.map((s) => `<option value="${s.id}">${escapeHtml(s.name)}</option>`).join('') : '<option value="">No saves</option>';
 }
 
 function requestLiveReply(userInput: string, characterId: string): void {
@@ -477,7 +573,9 @@ function requestLiveReply(userInput: string, characterId: string): void {
     volatileContext: { timeLabel: app.clock.format().time, locationLabel: location?.name ?? app.getPlayerLocationId(), trackerJson: JSON.stringify(tracker ?? {}), currentEvent: `The player says: ${userInput}` }
   });
   const generationId = `chat-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  if (activeGenerationId) promptScheduler.cancelGeneration(activeGenerationId);
   activeGenerationId = generationId;
+  app.interaction.beginTurn(characterId, generationId, 'abort');
   const endpointId = app.settings.endpointUrl;
   const callId = generationId;
   promptScheduler.setEndpointLimit(endpointId, 1);
@@ -488,7 +586,18 @@ function requestLiveReply(userInput: string, characterId: string): void {
     capabilities: { toolCalling: 'untested', parallelToolCalls: 'unsupported', streaming: 'unsupported', structuredOutput: 'untested', cancellation: 'supported', usageReporting: 'untested', multimodal: 'unsupported' },
     fallbackProtocol: 'none'
   });
-  const adapter = new OpenAiCompatibleAdapter(profile);
+  const adapter = new OpenAiCompatibleAdapter(profile, {
+    log: (entry) => savePromptLog({
+      id: entry.generationId,
+      at: entry.atMs,
+      endpoint: entry.endpointId,
+      model: entry.model,
+      character: labelFor(characterId),
+      prompt: entry.prompt,
+      response: entry.response,
+      status: entry.status + (entry.error ? ` · ${entry.error}` : '')
+    })
+  });
   adapter.setActiveGenerationId(generationId);
   promptJobs.set(callId, async () => {
     const sceneId = app.getPlayerLocationId();
@@ -497,10 +606,13 @@ function requestLiveReply(userInput: string, characterId: string): void {
     app.setActiveSceneCalls(sceneId, nextActiveCount);
     try {
       const result = await adapter.complete({ generationId, characterName: labelFor(characterId), locationName: location?.name ?? app.getPlayerLocationId(), timeLabel: app.clock.format().time, prompt: prompt.fullText, userInput, ...(sessionApiKey ? { apiKey: sessionApiKey } : {}) });
-      const log: PromptInspectorEntry = { id: generationId, at: Date.now(), endpoint: endpointId, model: app.settings.model, character: labelFor(characterId), prompt: prompt.fullText, response: result.text, status: result.status + (result.error ? ` · ${result.error}` : '') };
-      savePromptLog(log);
+      if (app.interaction.isCancelled(generationId)) return;
       if (result.generationId === activeGenerationId && result.status !== 'stale') {
-        app.feed.push({ id: `feed-${app.feed.length + 1}`, kind: 'dialogue', speaker: characterId, text: result.text, timeLabel: app.clock.format().time });
+        app.interaction.completeTurn(characterId, generationId);
+        app.speak(characterId, result.text, app.playerId);
+        if (result.status === 'fallback') {
+          app.feed.push({ id: `feed-${app.feed.length + 1}`, kind: 'system', text: 'Endpoint unavailable — used the offline fallback reply.', timeLabel: app.clock.format().time });
+        }
         render();
       }
     } catch (error) {
@@ -509,6 +621,7 @@ function requestLiveReply(userInput: string, characterId: string): void {
       app.feed.push({ id: `feed-${app.feed.length + 1}`, kind: 'system', text: `LLM request could not start: ${message}`, timeLabel: app.clock.format().time });
       renderFeed();
     } finally {
+
       const remainingCalls = Math.max(0, (activeCallsByScene.get(sceneId) ?? 1) - 1);
       if (remainingCalls) activeCallsByScene.set(sceneId, remainingCalls); else activeCallsByScene.delete(sceneId);
       app.setActiveSceneCalls(sceneId, remainingCalls);
@@ -537,6 +650,899 @@ function updateMode(): void {
   button.textContent = mode.toUpperCase();
   button.classList.toggle('do-mode', mode === 'do');
   ($('chat-input') as HTMLInputElement).placeholder = mode === 'say' ? 'Say something (costs 0 sim time)…' : 'Describe what you want to do…';
+}
+
+// ── World Builder Functions (T5-02) ──────────────────────────────────────────
+
+function openWorldBuilder(): void {
+  worldBuilderOpen = true;
+  $('world-builder-modal').classList.remove('hidden');
+  renderWorldBuilderMap();
+  renderWorldBuilderLocationList();
+  renderWorldBuilderConnectionList();
+  renderWorldBuilderLorebookList();
+  renderWorldBuilderTemplates();
+  renderWorldBuilderDoorList();
+  updateWorldBuilderRevision();
+}
+
+function closeWorldBuilder(): void {
+  worldBuilderOpen = false;
+  $('world-builder-modal').classList.add('hidden');
+  editingLocation = null;
+  editingConnection = null;
+  editingLorebook = null;
+  selectedWorldLocationId = '';
+  selectedWorldConnectionId = '';
+  selectedWorldLorebookId = '';
+}
+
+function updateWorldBuilderRevision(): void {
+  $('wb-map-revision')!.textContent = `Revision: ${worldBuilderRevision}`;
+}
+
+function incrementWorldRevision(): void {
+  worldBuilderRevision += 1;
+  world.revision = worldBuilderRevision;
+  updateWorldBuilderRevision();
+}
+
+function renderWorldBuilderMap(): void {
+  const nodes = world.locations.map((location, index) => {
+    const grid = location.gridPosition ?? { x: index, y: 0 };
+    const stored = nodePositions.get(location.id);
+    return { location, x: stored?.x ?? (42 + grid.x * 80), y: stored?.y ?? (35 + grid.y * 65) };
+  });
+  const coords = new Map(nodes.map((node) => [node.location.id, node]));
+  const edges = world.connections.map((connection) => {
+    const from = coords.get(connection.fromLocationId);
+    const to = coords.get(connection.toLocationId);
+    if (!from || !to) return '';
+    return `<line x1="${from.x}" y1="${from.y}" x2="${to.x}" y2="${to.y}" stroke="#56617a" stroke-width="2" stroke-dasharray="${connection.bidirectional ? 'none' : '6 3'}"/>`;
+  }).join('');
+  $('world-builder-map')!.innerHTML = `${edges}${nodes.map(({ location, x, y }) => {
+    const selected = selectedWorldLocationId === location.id;
+    const pop = app.world.getPopulationAtHour(location.id, app.clock.format().hour);
+    const lockMark = location.lock.isLocked ? ' 🔒' : '';
+    return `<g class="wb-map-node${selected ? ' selected' : ''}" data-wb-location="${escapeHtml(location.id)}" tabindex="0" role="button" aria-label="Select ${escapeHtml(location.name)}">${selected ? `<circle cx="${x}" cy="${y}" r="22" fill="none" stroke="var(--accent)" stroke-width="2" stroke-dasharray="4 2"/>` : ''}<circle cx="${x}" cy="${y}" r="18" fill="${location.access === 'private' ? '#272c3a' : '#243244'}" stroke="${selected ? 'var(--accent)' : '#6d85ae'}" stroke-width="2"/><text x="${x}" y="${y + 3}" text-anchor="middle" fill="#dce2ee" font-size="9">${escapeHtml(location.name.slice(0, 4))}</text><text x="${x}" y="${y + 30}" text-anchor="middle" fill="#929bb0" font-size="7">${escapeHtml(location.name.slice(0, 12))}${lockMark}</text></g>`;
+  }).join('')}`;
+  // Drag support
+  let dragging = false;
+  let dragNode: HTMLElement | null = null;
+  let dragOffsetX = 0;
+  let dragOffsetY = 0;
+  const mapEl = $('world-builder-map')!;
+  const getSvgPoint = (clientX: number, clientY: number) => {
+    const pt = mapEl.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    return pt.matrixTransform(mapEl.getScreenCTM()!).x;
+  };
+  const getSvgPointY = (clientX: number, clientY: number) => {
+    const pt = mapEl.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    return pt.matrixTransform(mapEl.getScreenCTM()!).y;
+  };
+  mapEl.addEventListener('mousedown', (event) => {
+    const node = (event.target as HTMLElement).closest<HTMLElement>('[data-wb-location]');
+    if (!node || event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragging = true;
+    dragNode = node;
+    const locId = node.dataset.wbLocation!;
+    const svgX = getSvgPoint(event.clientX, event.clientY);
+    const svgY = getSvgPointY(event.clientX, event.clientY);
+    const stored = nodePositions.get(locId);
+    const grid = world.locations.find((l) => l.id === locId)?.gridPosition ?? { x: 0, y: 0 };
+    const baseX = 42 + grid.x * 80;
+    const baseY = 35 + grid.y * 65;
+    const nodeX = stored?.x ?? baseX;
+    const nodeY = stored?.y ?? baseY;
+    dragOffsetX = svgX - nodeX;
+    dragOffsetY = svgY - nodeY;
+    node.style.cursor = 'grabbing';
+  });
+  document.addEventListener('mousemove', (event) => {
+    if (!dragging || !dragNode) return;
+    event.preventDefault();
+    const svgX = getSvgPoint(event.clientX, event.clientY) - dragOffsetX;
+    const svgY = getSvgPointY(event.clientX, event.clientY) - dragOffsetY;
+    const locId = dragNode.dataset.wbLocation!;
+    nodePositions.set(locId, { x: svgX, y: svgY });
+    renderWorldBuilderMap();
+    if (selectedWorldLocationId === locId) renderWorldBuilderLocationEditor();
+  });
+  document.addEventListener('mouseup', () => {
+    if (dragging && dragNode) { dragNode.style.cursor = ''; }
+    dragging = false;
+    dragNode = null;
+  });
+  // Click to select (only if not dragged)
+  let mouseDownPos = { x: 0, y: 0 };
+  mapEl.addEventListener('mousedown', (event) => { mouseDownPos = { x: event.clientX, y: event.clientY }; });
+  mapEl.addEventListener('click', (event) => {
+    if (Math.abs(event.clientX - mouseDownPos.x) > 3 || Math.abs(event.clientY - mouseDownPos.y) > 3) return;
+    const node = (event.target as HTMLElement).closest<HTMLElement>('[data-wb-location]');
+    if (!node) return;
+    selectedWorldLocationId = node.dataset.wbLocation!;
+    renderWorldBuilderMap();
+    renderWorldBuilderLocationEditor();
+  });
+}
+
+function renderWorldBuilderLocationList(): void {
+  $('wb-location-list')!.innerHTML = world.locations.map((loc) =>
+    `<button class="wb-lorebook-item${selectedWorldLocationId === loc.id ? ' selected' : ''}" data-wb-loc="${escapeHtml(loc.id)}"><strong>${escapeHtml(loc.name)}</strong><span class="wb-lorebook-meta"> · ${escapeHtml(loc.access)} · Pop ${loc.populationSchedule[8] ?? 0}</span></button>`
+  ).join('') || '<p class="muted">No locations yet.</p>';
+  $('wb-location-list')!.addEventListener('click', (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLElement>('[data-wb-loc]');
+    if (!btn) return;
+    selectedWorldLocationId = btn.dataset.wbLoc!;
+    renderWorldBuilderLocationList();
+    renderWorldBuilderMap();
+    renderWorldBuilderLocationEditor();
+  });
+}
+
+function renderWorldBuilderLocationEditor(): void {
+  const editor = $('wb-location-editor')!;
+  if (!selectedWorldLocationId) { editor.classList.add('hidden'); return; }
+  editor.classList.remove('hidden');
+  const loc = world.locations.find((l) => l.id === selectedWorldLocationId);
+  if (!loc) return;
+  editingLocation = structuredClone(loc);
+  $('wb-location-editor-title')!.textContent = `Edit: ${loc.name}`;
+  $('wb-loc-id')!.value = loc.id;
+  $('wb-loc-name')!.value = loc.name;
+  $('wb-loc-desc')!.value = loc.shortDescription ?? '';
+  $('wb-loc-access')!.value = loc.access;
+  $('wb-loc-gridx')!.value = String(loc.gridPosition?.x ?? 0);
+  $('wb-loc-gridy')!.value = String(loc.gridPosition?.y ?? 0);
+  $('wb-loc-width')!.value = String(loc.roomOutline?.width ?? 10);
+  $('wb-loc-height')!.value = String(loc.roomOutline?.height ?? 8);
+  $('wb-loc-locked')!.value = String(loc.lock.isLocked);
+  $('wb-loc-keys')!.value = loc.lock.allowedKeyIds.join(', ');
+  // Population schedule
+  $('wb-loc-pop')!.innerHTML = loc.populationSchedule.map((val, i) =>
+    `<input type="number" min="0" max="10" value="${val}" data-pop-hour="${i}" aria-label="Hour ${i} population" />`
+  ).join('');
+  // Objects
+  renderWorldBuilderLocationObjects(loc);
+}
+
+function renderWorldBuilderLocationObjects(loc: typeof world.locations[number]): void {
+  const container = $('wb-loc-objects')!;
+  container.innerHTML = (loc.objects ?? []).map((obj, i) =>
+    `<div class="wb-obj-item"><input value="${escapeHtml(obj.name ?? '')}" data-obj-name="${i}" placeholder="Object name" /><input value="${escapeHtml(obj.description ?? '')}" data-obj-desc="${i}" placeholder="Description" /><button class="btn btn-xs wb-obj-remove" data-obj-index="${i}">✕</button></div>`
+  ).join('') || '<p class="muted">No objects defined.</p>';
+  container.querySelectorAll<HTMLButtonElement>('.wb-obj-remove').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = Number(btn.dataset.objIndex);
+      if (editingLocation && editingLocation.objects) {
+        editingLocation.objects.splice(idx, 1);
+        renderWorldBuilderLocationObjects(editingLocation);
+      }
+    });
+  });
+}
+
+function renderWorldBuilderConnectionList(): void {
+  $('wb-connection-list')!.innerHTML = world.connections.map((conn) => {
+    const fromLoc = world.locations.find((l) => l.id === conn.fromLocationId);
+    const toLoc = world.locations.find((l) => l.id === conn.toLocationId);
+    return `<button class="wb-lorebook-item${selectedWorldConnectionId === conn.id ? ' selected' : ''}" data-wb-conn="${escapeHtml(conn.id)}"><strong>${escapeHtml(fromLoc?.name ?? conn.fromLocationId)} → ${escapeHtml(toLoc?.name ?? conn.toLocationId)}</strong><span class="wb-lorebook-meta"> · ${escapeHtml(conn.type)} · ${conn.travelMinutes}m${conn.bidirectional ? '' : ' (one-way)'}</span></button>`;
+  }).join('') || '<p class="muted">No connections yet.</p>';
+  $('wb-connection-list')!.addEventListener('click', (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLElement>('[data-wb-conn]');
+    if (!btn) return;
+    selectedWorldConnectionId = btn.dataset.wbConn!;
+    renderWorldBuilderConnectionList();
+    renderWorldBuilderConnectionEditor();
+  });
+}
+
+function renderWorldBuilderConnectionEditor(): void {
+  const editor = $('wb-connection-editor')!;
+  if (!selectedWorldConnectionId) { editor.classList.add('hidden'); return; }
+  editor.classList.remove('hidden');
+  const conn = world.connections.find((c) => c.id === selectedWorldConnectionId);
+  if (!conn) return;
+  editingConnection = structuredClone(conn);
+  $('wb-connection-editor-title')!.textContent = `Edit: ${conn.id}`;
+  $('wb-conn-id')!.value = conn.id;
+  // Populate location dropdowns
+  const locOptions = world.locations.map((l) => `<option value="${escapeHtml(l.id)}">${escapeHtml(l.name)}</option>`).join('');
+  $('wb-conn-from')!.innerHTML = locOptions;
+  $('wb-conn-to')!.innerHTML = locOptions;
+  $('wb-conn-from')!.value = conn.fromLocationId;
+  $('wb-conn-to')!.value = conn.toLocationId;
+  $('wb-conn-type')!.value = conn.type;
+  $('wb-conn-travel')!.value = String(conn.travelMinutes);
+  $('wb-conn-bidi')!.value = String(conn.bidirectional);
+}
+
+function renderWorldBuilderLorebookList(): void {
+  const entries = world.lorebook ?? [];
+  $('wb-lorebook-list')!.innerHTML = entries.map((entry) =>
+    `<div class="wb-lorebook-item${selectedWorldLorebookId === entry.id ? ' selected' : ''}" data-wb-lb="${escapeHtml(entry.id)}"><div class="wb-lorebook-title">${escapeHtml(entry.title ?? entry.id)}</div><div class="wb-lorebook-meta">${escapeHtml(entry.category ?? 'world')} · ${entry.keywords?.length ? entry.keywords.join(', ') : 'no keywords'}</div></div>`
+  ).join('') || '<p class="muted">No lorebook entries yet.</p>';
+  $('wb-lorebook-list')!.addEventListener('click', (event) => {
+    const item = (event.target as HTMLElement).closest<HTMLElement>('[data-wb-lb]');
+    if (!item) return;
+    selectedWorldLorebookId = item.dataset.wbLb!;
+    renderWorldBuilderLorebookList();
+    renderWorldBuilderLorebookEditor();
+  });
+}
+
+function renderWorldBuilderLorebookEditor(): void {
+  const editor = $('wb-lorebook-editor')!;
+  if (!selectedWorldLorebookId) { editor.classList.add('hidden'); return; }
+  editor.classList.remove('hidden');
+  const entry = (world.lorebook ?? []).find((e) => e.id === selectedWorldLorebookId);
+  if (!entry) return;
+  editingLorebook = structuredClone(entry);
+  $('wb-lorebook-editor-title')!.textContent = `Edit: ${entry.title ?? entry.id}`;
+  $('wb-lb-id')!.value = entry.id;
+  $('wb-lb-title')!.value = entry.title ?? '';
+  $('wb-lb-content')!.value = entry.content;
+  $('wb-lb-category')!.value = entry.category ?? 'world';
+  $('wb-lb-keywords')!.value = (entry.keywords ?? []).join(', ');
+  $('wb-lb-aliases')!.value = (entry.aliases ?? []).join(', ');
+  $('wb-lb-exclusions')!.value = (entry.exclusions ?? []).join(', ');
+  $('wb-lb-accesstags')!.value = (entry.accessTags ?? []).join(', ');
+  $('wb-lb-classified')!.value = String(entry.classified ?? false);
+}
+
+function renderWorldBuilderDoorList(): void {
+  const locSelect = $('wb-door-location')!;
+  locSelect.innerHTML = world.locations.map((l) => `<option value="${escapeHtml(l.id)}">${escapeHtml(l.name)}</option>`).join('');
+  const locId = locSelect.value;
+  const loc = world.locations.find((l) => l.id === locId);
+  const doors = loc?.doors ?? [];
+  $('wb-door-list')!.innerHTML = doors.length
+    ? doors.map((d, i) => `<div class="wb-lorebook-item"><strong>Door ${i + 1}</strong><span class="wb-lorebook-meta"> · Wall: ${d.wall ?? 'N/A'} · Position: ${d.position ?? 'N/A'} · To: ${d.toLocationId ?? 'N/A'}</span></div>`).join('')
+    : '<p class="muted">No doors defined for this location.</p>';
+}
+
+function renderWorldBuilderTemplates(): void {
+  const templates = [
+    {
+      name: 'Cafeteria',
+      desc: 'A communal dining hall with tables, a serving counter, and a kitchen entrance.',
+      location: { id: 'cafeteria', name: 'Cafeteria', shortDescription: 'A communal dining hall with tables and a serving counter.', access: 'public', gridPosition: { x: 0, y: 0 }, roomOutline: { width: 12, height: 8 }, populationSchedule: Array(24).fill(0).map((_, i) => [0, 0, 0, 0, 0, 0, 1, 3, 5, 7, 8, 6, 4, 3, 5, 7, 8, 6, 4, 3, 2, 1, 0, 0][i] ?? 0), lock: { isLocked: false, allowedKeyIds: [] }, objects: [{ id: 'tables', name: 'Dining tables', description: 'Wooden tables with chairs.', state: 'available' }, { id: 'counter', name: 'Serving counter', description: 'A long counter with food warmers.', state: 'available' }, { id: 'kitchen-door', name: 'Kitchen door', description: 'A heavy door leading to the kitchen.', state: 'available' }] },
+      connections: [{ id: 'caf-hall', fromLocationId: 'cafeteria', toLocationId: 'hallway', bidirectional: true, type: 'interior' as const, travelMinutes: 1 }]
+    },
+    {
+      name: 'Bar',
+      desc: 'A cozy bar with a counter, stools, and a back room for the bartender.',
+      location: { id: 'bar', name: 'The Rusty Anchor Bar', shortDescription: 'A cozy bar with dim lighting and a well-stocked counter.', access: 'public', gridPosition: { x: 1, y: 0 }, roomOutline: { width: 10, height: 7 }, populationSchedule: Array(24).fill(0).map((_, i) => [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 3, 5, 6, 5, 4, 2, 0][i] ?? 0), lock: { isLocked: false, allowedKeyIds: [] }, objects: [{ id: 'bar-counter', name: 'Bar counter', description: 'A polished wooden bar with stools.', state: 'available' }, { id: 'shelves', name: 'Liquor shelves', description: 'Rows of bottles behind the counter.', state: 'available' }] },
+      connections: [{ id: 'bar-hall', fromLocationId: 'bar', toLocationId: 'hallway', bidirectional: true, type: 'interior' as const, travelMinutes: 1 }]
+    },
+    {
+      name: 'Bedroom',
+      desc: 'A private bedroom with a bed, wardrobe, and desk.',
+      location: { id: 'bedroom', name: 'Bedroom', shortDescription: 'A quiet private bedroom.', access: 'private', gridPosition: { x: 0, y: 1 }, roomOutline: { width: 8, height: 6 }, populationSchedule: Array(24).fill(0).map((_, i) => [8, 8, 8, 8, 8, 8, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3, 8][i] ?? 0), lock: { isLocked: true, allowedKeyIds: ['bedroom-key'] }, objects: [{ id: 'bed', name: 'Bed', description: 'A comfortable single bed.', state: 'available' }, { id: 'wardrobe', name: 'Wardrobe', description: 'A wooden wardrobe for clothes.', state: 'available' }, { id: 'desk', name: 'Desk', description: 'A small desk with a chair.', state: 'available' }] },
+      connections: [{ id: 'bed-hall', fromLocationId: 'bedroom', toLocationId: 'hallway', bidirectional: true, type: 'interior' as const, travelMinutes: 1 }]
+    }
+  ];
+  $('wb-templates-list')!.innerHTML = templates.map((t) =>
+    `<div class="wb-template-item" data-wb-template="${t.location.id}"><div class="wb-template-name">${escapeHtml(t.name)}</div><div class="wb-template-desc">${escapeHtml(t.desc)}</div><button class="btn btn-sm" style="margin-top:6px" data-wb-add-template="${t.location.id}">Add to World</button></div>`
+  ).join('');
+  $('wb-templates-list')!.addEventListener('click', (event) => {
+    const btn = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-wb-add-template]');
+    if (!btn) return;
+    const templateId = btn.dataset.wbAddTemplate!;
+    const template = templates.find((t) => t.location.id === templateId);
+    if (!template) return;
+    // Check if already exists
+    if (world.locations.some((l) => l.id === template.location.id)) {
+      alert(`Location "${template.location.name}" already exists in the world.`);
+      return;
+    }
+    // Add location
+    world.locations.push(structuredClone(template.location));
+    // Add connections
+    for (const conn of template.connections) {
+      if (!world.connections.some((c) => c.id === conn.id)) {
+        world.connections.push(structuredClone(conn));
+      }
+    }
+    incrementWorldRevision();
+    renderWorldBuilderMap();
+    renderWorldBuilderLocationList();
+    renderWorldBuilderConnectionList();
+    renderWorldBuilderTemplates();
+    $('wb-validation-results')!.innerHTML = `<div class="wb-validation-issue success">Added "${template.name}" to the world.</div>`;
+  });
+}
+
+function runWorldValidation(): void {
+  const issues = validateWorldPackage(world);
+  const container = $('wb-validation-results')!;
+  if (issues.length === 0) {
+    container.innerHTML = '<div class="wb-validation-issue success">✅ World package is valid. No issues found.</div>';
+  } else {
+    container.innerHTML = issues.map((issue) =>
+      `<div class="wb-validation-issue error">⚠ ${escapeHtml(issue.code)}: ${escapeHtml(issue.message)}</div>`
+    ).join('');
+  }
+}
+
+function exportWorldJson(): void {
+  const json = JSON.stringify(world, null, 2);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${world.id}-world-v${world.revision}.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ── Draft Generation (T5-03) ─────────────────────────────────────────────────
+
+/** Seeded PRNG (mulberry32) for deterministic procedural generation. */
+function createRng(seed: number): () => number {
+  let s = seed;
+  return () => { s = (s + 0x6D2B79F5) | 0; let t = Math.imul(s ^ (s >>> 15), 1 | s); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+/** Simple hash function to convert a seed string to a 32-bit integer. */
+function stringToHash(str: string): number {
+  let hash = 0;
+  for (let i = 0; i < str.length; i++) {
+    const char = str.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash |= 0;
+  }
+  return Math.abs(hash) || 1;
+}
+
+const LOCATION_THEMES: Record<string, { adjectives: string[]; nouns: string[]; descriptions: string[]; populationPattern: number[] }> = {
+  default: {
+    adjectives: ['Grand', 'Cozy', 'Ancient', 'Modern', 'Quiet', 'Bustling', 'Hidden', 'Central', 'Rustic', 'Elegant'],
+    nouns: ['Hall', 'Garden', 'Tower', 'Market', 'Library', 'Workshop', 'Courtyard', 'Archive', 'Sanctum', 'Atrium'],
+    descriptions: [
+      'A spacious room with high ceilings and large windows letting in natural light.',
+      'A compact but well-organized space with shelves lining the walls.',
+      'An open area with a central feature surrounded by smaller alcoves.',
+      'A dimly lit room with a warm, inviting atmosphere.',
+      'A bright, airy space with polished floors and minimal furnishings.'
+    ],
+    populationPattern: [0, 0, 0, 0, 0, 0, 1, 3, 5, 7, 8, 6, 4, 3, 5, 7, 8, 6, 4, 3, 2, 1, 0, 0]
+  }
+};
+
+function generateLocationName(rng: () => number, existingIds: Set<string>): string {
+  const theme = LOCATION_THEMES.default;
+  const adj = theme.adjectives[Math.floor(rng() * theme.adjectives.length)];
+  const noun = theme.nouns[Math.floor(rng() * theme.nouns.length)];
+  let name = `${adj} ${noun}`;
+  let suffix = 1;
+  while (existingIds.has(name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, ''))) {
+    name = `${adj} ${noun} ${suffix}`;
+    suffix++;
+  }
+  return name;
+}
+
+function generateLocation(theme: string, rng: () => number, existingIds: Set<string>, index: number): typeof world.locations[number] {
+  const t = LOCATION_THEMES.default;
+  const name = generateLocationName(rng, existingIds);
+  const id = `gen-loc-${Date.now()}-${index}`;
+  const desc = t.descriptions[Math.floor(rng() * t.descriptions.length)];
+  const isPrivate = rng() > 0.6;
+  const gridX = index % 4;
+  const gridY = Math.floor(index / 4);
+  return {
+    id,
+    name,
+    shortDescription: desc,
+    access: isPrivate ? 'private' : 'public',
+    gridPosition: { x: gridX, y: gridY },
+    roomOutline: { width: 8 + Math.floor(rng() * 8), height: 6 + Math.floor(rng() * 6) },
+    doors: [],
+    populationSchedule: t.populationPattern.slice(),
+    lock: { isLocked: isPrivate, allowedKeyIds: isPrivate ? [`key-${id}`] : [] },
+    objects: Array.from({ length: 1 + Math.floor(rng() * 3) }, (_, i) => ({
+      id: `${id}-obj-${i}`,
+      name: `Object ${i + 1}`,
+      description: 'An object in this location.',
+      state: 'available'
+    }))
+  };
+}
+
+function generateConnections(locations: typeof world.locations[number][], rng: () => number): typeof world.connections[number][] {
+  const connections: typeof world.connections[number][] = [];
+  const types: Array<'interior' | 'building' | 'outdoor' | 'long_distance' | 'special'> = ['interior', 'building', 'outdoor', 'long_distance', 'special'];
+  // Connect each location to 1-3 others
+  for (let i = 0; i < locations.length; i++) {
+    const numConnections = 1 + Math.floor(rng() * 3);
+    for (let j = 0; j < numConnections; j++) {
+      const target = Math.floor(rng() * locations.length);
+      if (target === i) continue;
+      const existing = connections.some(c =>
+        (c.fromLocationId === locations[i].id && c.toLocationId === locations[target].id) ||
+        (c.fromLocationId === locations[target].id && c.toLocationId === locations[i].id)
+      );
+      if (existing) continue;
+      const type = types[Math.floor(rng() * types.length)];
+      const travelMinutes = type === 'interior' ? 1 : type === 'building' ? 2 : type === 'outdoor' ? 5 : type === 'long_distance' ? 30 : 1;
+      connections.push({
+        id: `gen-conn-${Date.now()}-${i}-${target}`,
+        fromLocationId: locations[i].id,
+        toLocationId: locations[target].id,
+        bidirectional: rng() > 0.3,
+        type,
+        travelMinutes
+      });
+    }
+  }
+  return connections;
+}
+
+function generateDraft(mode: 'location' | 'full_world', theme: string, targetLocation: string, seed?: string): WorldDraft {
+  const effectiveSeed = seed ? stringToHash(seed) : Date.now();
+  const rng = createRng(effectiveSeed);
+  const existingIds = new Set(world.locations.map(l => l.id));
+  const locations: typeof world.locations[number][] = [];
+  const connections: typeof world.connections[number][] = [];
+
+  if (mode === 'location') {
+    const loc = generateLocation(theme, rng, existingIds, 0);
+    if (targetLocation) {
+      loc.id = `gen-${targetLocation}`;
+      loc.name = targetLocation;
+    }
+    locations.push(loc);
+    // Connect to existing locations if any
+    if (world.locations.length > 0) {
+      const target = world.locations[Math.floor(rng() * world.locations.length)];
+      connections.push({
+        id: `gen-conn-${Date.now()}`,
+        fromLocationId: loc.id,
+        toLocationId: target.id,
+        bidirectional: true,
+        type: 'interior',
+        travelMinutes: 1
+      });
+    }
+  } else {
+    const count = 5 + Math.floor(rng() * 4); // 5-8 locations
+    for (let i = 0; i < count; i++) {
+      locations.push(generateLocation(theme, rng, existingIds, i));
+    }
+    // Connect to existing locations
+    for (const loc of locations) {
+      if (world.locations.length > 0 && rng() > 0.5) {
+        const target = world.locations[Math.floor(rng() * world.locations.length)];
+        connections.push({
+          id: `gen-conn-${Date.now()}-${loc.id}`,
+          fromLocationId: loc.id,
+          toLocationId: target.id,
+          bidirectional: true,
+          type: 'outdoor',
+          travelMinutes: 5
+        });
+      }
+    }
+    connections.push(...generateConnections(locations, rng));
+  }
+
+  return {
+    locations: locations.map(l => ({ ...l })),
+    connections: connections.map(c => ({ ...c })),
+    lorebook: []
+  };
+}
+
+function renderDraftPreview(): void {
+  if (!worldDraft) return;
+  const container = $('wb-draft-content')!;
+  let html = '';
+
+  html += '<div class="wb-draft-section"><h5>Locations (' + worldDraft.locations.length + ')</h5><pre>';
+  for (const loc of worldDraft.locations) {
+    html += `  - ${loc.name} (${loc.id}) [${loc.access}] Pop: ${loc.populationSchedule?.[8] ?? 0}\n`;
+  }
+  html += '</pre></div>';
+
+  html += '<div class="wb-draft-section"><h5>Connections (' + worldDraft.connections.length + ')</h5><pre>';
+  for (const conn of worldDraft.connections) {
+    html += `  - ${conn.fromLocationId} → ${conn.toLocationId} [${conn.type}] ${conn.travelMinutes}m${conn.bidirectional ? '' : ' (one-way)'}\n`;
+  }
+  html += '</pre></div>';
+
+  container.innerHTML = html;
+
+  // Validate draft
+  const validationContainer = $('wb-draft-validation')!;
+  const issues = validateWorldPackage({
+    ...world,
+    locations: [...world.locations, ...worldDraft.locations as any],
+    connections: [...world.connections, ...worldDraft.connections as any]
+  });
+  if (issues.length === 0) {
+    validationContainer.innerHTML = '<div class="wb-validation-issue success">✅ Draft is valid. No issues found.</div>';
+  } else {
+    validationContainer.innerHTML = issues.slice(0, 5).map((issue) =>
+      `<div class="wb-validation-issue error">⚠ ${escapeHtml(issue.code)}: ${escapeHtml(issue.message)}</div>`
+    ).join('') + (issues.length > 5 ? `<div class="muted" style="margin-top:4px">...and ${issues.length - 5} more issues</div>` : '');
+  }
+
+  $('wb-draft-preview')!.classList.remove('hidden');
+}
+
+function acceptDraft(): void {
+  if (!worldDraft) return;
+  if (!confirm(`Accept draft? This will add ${worldDraft.locations.length} location(s) and ${worldDraft.connections.length} connection(s) to the world.`)) return;
+
+  world.locations.push(...(worldDraft.locations as any));
+  world.connections.push(...(worldDraft.connections as any));
+  incrementWorldRevision();
+  clearDraft();
+  renderWorldBuilderMap();
+  renderWorldBuilderLocationList();
+  renderWorldBuilderConnectionList();
+  $('wb-validation-results')!.innerHTML = `<div class="wb-validation-issue success">✅ Draft accepted. Added ${worldDraft.locations.length} location(s) and ${worldDraft.connections.length} connection(s).</div>`;
+}
+
+function rejectDraft(): void {
+  clearDraft();
+}
+
+function clearDraft(): void {
+  worldDraft = null;
+  $('wb-draft-preview')!.classList.add('hidden');
+  $('wb-draft-content')!.innerHTML = '';
+  $('wb-draft-validation')!.innerHTML = '';
+}
+
+// ── Import/Export (T5-03) ────────────────────────────────────────────────────
+
+function exportPreset(): void {
+  if (!currentPreset) {
+    currentPreset = {
+      formatVersion: '1.0.0',
+      name: `${world.id}-preset`,
+      modelAssignments: {},
+      baseSpeed: world.settings?.baseSpeed ?? 1,
+      autoPauseOnInput: world.settings?.autoPauseOnInput ?? false
+    };
+  }
+  const json = exportPresetJson(currentPreset);
+  const blob = new Blob([json], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${currentPreset.name}-preset.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+function importWorldPackage(file: File): void {
+  const statusEl = $('wb-import-world-status')!;
+  statusEl.textContent = 'Reading file...';
+  statusEl.className = 'muted';
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const text = reader.result as string;
+      const parsed = JSON.parse(text);
+      const imported = importWorldPackageJson(text);
+      statusEl.textContent = `✅ World package imported: "${imported.name}" (v${imported.formatVersion}, ${imported.locations.length} locations, ${imported.connections.length} connections). Use the "Accept Draft" flow to apply it.`;
+      statusEl.className = 'muted';
+
+      // Store as draft for review
+      worldDraft = {
+        locations: imported.locations.map((l: any) => ({ ...l })),
+        connections: imported.connections.map((c: any) => ({ ...c })),
+        lorebook: (imported.lorebook ?? []).map((l: any) => ({ ...l }))
+      };
+      renderDraftPreview();
+      // Switch to Generate tab to show the draft
+      document.querySelector('[data-world-tab="generate"]')?.click();
+    } catch (error) {
+      statusEl.textContent = `❌ Failed to import: ${error instanceof Error ? error.message : String(error)}`;
+      statusEl.className = 'muted';
+    }
+  };
+  reader.onerror = () => {
+    statusEl.textContent = '❌ Failed to read file.';
+    statusEl.className = 'muted';
+  };
+  reader.readAsText(file);
+}
+
+function importPreset(file: File): void {
+  const statusEl = $('wb-import-preset-status')!;
+  statusEl.textContent = 'Reading file...';
+  statusEl.className = 'muted';
+
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const text = reader.result as string;
+      const preset = importPresetJson(text);
+      currentPreset = preset;
+      statusEl.textContent = `✅ Preset imported: "${preset.name}" (v${preset.formatVersion}). Use "Export Preset JSON" to save it.`;
+      statusEl.className = 'muted';
+    } catch (error) {
+      statusEl.textContent = `❌ Failed to import: ${error instanceof Error ? error.message : String(error)}`;
+      statusEl.className = 'muted';
+    }
+  };
+  reader.onerror = () => {
+    statusEl.textContent = '❌ Failed to read file.';
+    statusEl.className = 'muted';
+  };
+  reader.readAsText(file);
+}
+
+function confirmDestructiveChange(action: string, callback: () => void): void {
+  if (confirm(`This will ${action}. Continue?`)) callback();
+}
+
+// ── World Builder Event Bindings ─────────────────────────────────────────────
+
+function bindWorldBuilderEvents(): void {
+  // Tab switching
+  document.querySelectorAll<HTMLButtonElement>('[data-world-tab]').forEach((button) => {
+    button.addEventListener('click', () => {
+      const tab = button.dataset.worldTab!;
+      document.querySelectorAll<HTMLButtonElement>('[data-world-tab]').forEach((b) => {
+        b.classList.toggle('active', b === button);
+        b.setAttribute('aria-selected', String(b === button));
+      });
+      document.querySelectorAll<HTMLElement>('.world-tab-content').forEach((content) => {
+        content.classList.toggle('hidden', content.id !== `wtab-content-${tab}`);
+      });
+    });
+  });
+
+  // Open/Close
+  $('btn-world')!.addEventListener('click', () => {
+    if (worldBuilderOpen) closeWorldBuilder();
+    else openWorldBuilder();
+  });
+  $('btn-close-world-builder')!.addEventListener('click', closeWorldBuilder);
+  $('wb-btn-close')!.addEventListener('click', closeWorldBuilder);
+
+  // Location editor
+  $('wb-btn-add-location')!.addEventListener('click', () => {
+    const id = `location-${Date.now()}`;
+    const newLoc = {
+      id,
+      name: 'New Location',
+      shortDescription: '',
+      access: 'public',
+      gridPosition: { x: 0, y: 0 },
+      roomOutline: { width: 10, height: 8 },
+      doors: [],
+      populationSchedule: Array(24).fill(1),
+      lock: { isLocked: false, allowedKeyIds: [] },
+      objects: []
+    };
+    world.locations.push(newLoc);
+    selectedWorldLocationId = id;
+    incrementWorldRevision();
+    renderWorldBuilderMap();
+    renderWorldBuilderLocationList();
+    renderWorldBuilderLocationEditor();
+  });
+
+  $('wb-btn-new-location')!.addEventListener('click', () => {
+    const id = `location-${Date.now()}`;
+    const newLoc = {
+      id,
+      name: 'New Location',
+      shortDescription: '',
+      access: 'public',
+      gridPosition: { x: 0, y: 0 },
+      roomOutline: { width: 10, height: 8 },
+      doors: [],
+      populationSchedule: Array(24).fill(1),
+      lock: { isLocked: false, allowedKeyIds: [] },
+      objects: []
+    };
+    world.locations.push(newLoc);
+    selectedWorldLocationId = id;
+    incrementWorldRevision();
+    renderWorldBuilderMap();
+    renderWorldBuilderLocationList();
+    renderWorldBuilderLocationEditor();
+  });
+
+  $('wb-btn-delete-location')!.addEventListener('click', () => {
+    if (!selectedWorldLocationId) return;
+    confirmDestructiveChange(`delete location "${world.locations.find((l) => l.id === selectedWorldLocationId)?.name}" and all its connections`, () => {
+      world.locations = world.locations.filter((l) => l.id !== selectedWorldLocationId);
+      world.connections = world.connections.filter((c) => c.fromLocationId !== selectedWorldLocationId && c.toLocationId !== selectedWorldLocationId);
+      selectedWorldLocationId = '';
+      incrementWorldRevision();
+      renderWorldBuilderMap();
+      renderWorldBuilderLocationList();
+      renderWorldBuilderConnectionList();
+      renderWorldBuilderLocationEditor();
+    });
+  });
+
+  $('wb-loc-save')!.addEventListener('click', () => {
+    if (!editingLocation || !selectedWorldLocationId) return;
+    editingLocation.name = $('wb-loc-name')!.value || editingLocation.name;
+    editingLocation.shortDescription = $('wb-loc-desc')!.value;
+    editingLocation.access = $('wb-loc-access')!.value as 'public' | 'private';
+    editingLocation.gridPosition = {
+      x: Number($('wb-loc-gridx')!.value) || 0,
+      y: Number($('wb-loc-gridy')!.value) || 0
+    };
+    editingLocation.roomOutline = {
+      width: Number($('wb-loc-width')!.value) || 10,
+      height: Number($('wb-loc-height')!.value) || 8
+    };
+    editingLocation.lock.isLocked = $('wb-loc-locked')!.value === 'true';
+    editingLocation.lock.allowedKeyIds = $('wb-loc-keys')!.value.split(',').map((s) => s.trim()).filter(Boolean);
+    // Population schedule
+    const popInputs = $('wb-loc-pop')!.querySelectorAll<HTMLInputElement>('[data-pop-hour]');
+    popInputs.forEach((input) => {
+      const hour = Number(input.dataset.popHour);
+      const val = Math.max(0, Math.min(10, Number(input.value) || 0));
+      editingLocation.populationSchedule[hour] = val;
+    });
+    // Apply to world
+    const idx = world.locations.findIndex((l) => l.id === selectedWorldLocationId);
+    if (idx !== -1) world.locations[idx] = structuredClone(editingLocation);
+    incrementWorldRevision();
+    renderWorldBuilderMap();
+    renderWorldBuilderLocationList();
+  });
+
+  $('wb-loc-cancel')!.addEventListener('click', () => {
+    editingLocation = null;
+    renderWorldBuilderLocationEditor();
+  });
+
+  $('wb-obj-add')!.addEventListener('click', () => {
+    if (!editingLocation) return;
+    editingLocation.objects.push({ id: `obj-${Date.now()}`, name: 'New Object', description: '' });
+    renderWorldBuilderLocationObjects(editingLocation);
+  });
+
+  // Connection editor
+  $('wb-btn-new-connection')!.addEventListener('click', () => {
+    if (world.locations.length < 2) {
+      alert('Need at least 2 locations to create a connection.');
+      return;
+    }
+    const id = `conn-${Date.now()}`;
+    const newConn = {
+      id,
+      fromLocationId: world.locations[0]!.id,
+      toLocationId: world.locations[1]!.id,
+      bidirectional: true,
+      type: 'interior' as const,
+      travelMinutes: 1
+    };
+    world.connections.push(newConn);
+    selectedWorldConnectionId = id;
+    incrementWorldRevision();
+    renderWorldBuilderMap();
+    renderWorldBuilderConnectionList();
+    renderWorldBuilderConnectionEditor();
+  });
+
+  $('wb-conn-save')!.addEventListener('click', () => {
+    if (!editingConnection || !selectedWorldConnectionId) return;
+    editingConnection.fromLocationId = $('wb-conn-from')!.value;
+    editingConnection.toLocationId = $('wb-conn-to')!.value;
+    editingConnection.type = $('wb-conn-type')!.value as typeof editingConnection.type;
+    editingConnection.travelMinutes = Math.max(1, Number($('wb-conn-travel')!.value) || 1);
+    editingConnection.bidirectional = $('wb-conn-bidi')!.value === 'true';
+    const idx = world.connections.findIndex((c) => c.id === selectedWorldConnectionId);
+    if (idx !== -1) world.connections[idx] = structuredClone(editingConnection);
+    incrementWorldRevision();
+    renderWorldBuilderMap();
+    renderWorldBuilderConnectionList();
+  });
+
+  $('wb-conn-cancel')!.addEventListener('click', () => {
+    editingConnection = null;
+    renderWorldBuilderConnectionEditor();
+  });
+
+  // Lorebook editor
+  $('wb-btn-new-lorebook')!.addEventListener('click', () => {
+    const id = `lorebook-${Date.now()}`;
+    const newEntry = {
+      id,
+      title: 'New Lore Entry',
+      content: '',
+      category: 'world' as const,
+      keywords: [],
+      aliases: [],
+      exclusions: [],
+      accessTags: [],
+      classified: false
+    };
+    if (!world.lorebook) world.lorebook = [];
+    world.lorebook.push(newEntry);
+    selectedWorldLorebookId = id;
+    incrementWorldRevision();
+    renderWorldBuilderLorebookList();
+    renderWorldBuilderLorebookEditor();
+  });
+
+  $('wb-lb-save')!.addEventListener('click', () => {
+    if (!editingLorebook || !selectedWorldLorebookId) return;
+    editingLorebook.title = $('wb-lb-title')!.value || editingLorebook.title;
+    editingLorebook.content = $('wb-lb-content')!.value;
+    editingLorebook.category = $('wb-lb-category')!.value as typeof editingLorebook.category;
+    editingLorebook.keywords = $('wb-lb-keywords')!.value.split(',').map((s) => s.trim()).filter(Boolean);
+    editingLorebook.aliases = $('wb-lb-aliases')!.value.split(',').map((s) => s.trim()).filter(Boolean);
+    editingLorebook.exclusions = $('wb-lb-exclusions')!.value.split(',').map((s) => s.trim()).filter(Boolean);
+    editingLorebook.accessTags = $('wb-lb-accesstags')!.value.split(',').map((s) => s.trim()).filter(Boolean);
+    editingLorebook.classified = $('wb-lb-classified')!.value === 'true';
+    const idx = (world.lorebook ?? []).findIndex((e) => e.id === selectedWorldLorebookId);
+    if (idx !== -1) world.lorebook![idx] = structuredClone(editingLorebook);
+    incrementWorldRevision();
+    renderWorldBuilderLorebookList();
+  });
+
+  $('wb-lb-cancel')!.addEventListener('click', () => {
+    editingLorebook = null;
+    renderWorldBuilderLorebookEditor();
+  });
+
+  // Validation
+  $('wb-btn-run-validation')!.addEventListener('click', runWorldValidation);
+
+  // Export
+  $('wb-btn-export')!.addEventListener('click', exportWorldJson);
+
+  // Generate tab
+  $('wb-btn-generate')!.addEventListener('click', () => {
+    const mode = ($('wb-gen-mode') as HTMLSelectElement).value as 'location' | 'full_world';
+    const theme = ($('wb-gen-theme') as HTMLInputElement).value.trim() || 'default';
+    const seed = ($('wb-gen-seed') as HTMLInputElement).value.trim();
+    const target = ($('wb-gen-target') as HTMLInputElement).value.trim();
+    try {
+      worldDraft = generateDraft(mode, theme, target, seed || undefined);
+      renderDraftPreview();
+    } catch (error) {
+      $('wb-draft-validation')!.innerHTML = `<div class="wb-validation-issue error">❌ Generation failed: ${error instanceof Error ? error.message : String(error)}</div>`;
+      $('wb-draft-preview')!.classList.remove('hidden');
+    }
+  });
+
+  $('wb-btn-clear-draft')!.addEventListener('click', clearDraft);
+  $('wb-btn-accept-draft')!.addEventListener('click', acceptDraft);
+  $('wb-btn-reject-draft')!.addEventListener('click', rejectDraft);
+
+  // Import/Export tab
+  $('wb-btn-export-world')!.addEventListener('click', exportWorldJson);
+  $('wb-btn-export-preset')!.addEventListener('click', exportPreset);
+
+  $('wb-import-world-file')!.addEventListener('change', (event) => {
+    const file = (event.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    importWorldPackage(file);
+    (event.target as HTMLInputElement).value = '';
+  });
+
+  $('wb-import-preset-file')!.addEventListener('change', (event) => {
+    const file = (event.target as HTMLInputElement).files?.[0];
+    if (!file) return;
+    importPreset(file);
+    (event.target as HTMLInputElement).value = '';
+  });
+
+  // Door location change
+  $('wb-door-location')!.addEventListener('change', renderWorldBuilderDoorList);
 }
 
 function bindEvents(): void {
@@ -608,6 +1614,22 @@ function bindEvents(): void {
     if (!app.setScheduleFrozen(characterId, frozen)) return;
     $('debug-status').textContent = `${labelFor(characterId)} schedule ${frozen ? 'frozen' : 'resumed'}.`;
     renderDiagnostics();
+  });
+  $('btn-save-game').addEventListener('click', () => {
+    const name = prompt('Save name:', `Save ${new Date().toLocaleTimeString()}`);
+    if (name === null) return;
+    const id = app.saveGame(`save-${Date.now()}`, name);
+    $('debug-status').textContent = `Saved "${name}" (${id}).`;
+    renderSaveSelect();
+  });
+  $('btn-load-game').addEventListener('click', () => {
+    const select = $('save-load-select') as HTMLSelectElement;
+    const id = select.value;
+    if (!id) { $('debug-status').textContent = 'No saves available to load.'; return; }
+    if (!confirm(`Load save "${select.options[select.selectedIndex]?.text}"?`)) return;
+    if (app.loadGame(id)) $('debug-status').textContent = `Loaded "${select.options[select.selectedIndex]?.text}".`;
+    else $('debug-status').textContent = 'Failed to load save.';
+    render();
   });
   $('debug-character-select').addEventListener('change', () => { if (!$('diagnostics-panel').classList.contains('hidden')) renderDiagnostics(); });
   $('prompt-retention-days').addEventListener('change', () => {
@@ -686,7 +1708,8 @@ function bindEvents(): void {
   $('target-select').addEventListener('change', (event) => { selectedTarget = (event.target as HTMLSelectElement).value; render(); });
   $('scene-exits').addEventListener('click', (event) => { const button = (event.target as HTMLElement).closest<HTMLElement>('[data-destination]'); if (!button) return; if (observer) { observerLocationId = button.dataset.destination!; render(); } else if (app.movePlayer(button.dataset.destination!)) { selectedTarget = ''; visitSeed++; arrivingPlayer = true; render(); } else render(); });
   $('world-locations').addEventListener('click', (event) => { const button = (event.target as HTMLElement).closest<HTMLElement>('[data-location]'); if (!button) return; if (observer) { observerLocationId = button.dataset.location!; render(); } else if (app.movePlayer(button.dataset.location!)) { selectedTarget = ''; visitSeed++; arrivingPlayer = true; render(); } else render(); });
-  const selectCharacter = (event: Event) => { const target = (event.target as HTMLElement).closest<HTMLElement>('[data-character]'); if (!target) return; selectedTarget = target.dataset.character!; render(); if (observer) renderObserverGraph(); };
+  $('world-roster').addEventListener('click', (event) => { const button = (event.target as HTMLElement).closest<HTMLElement>('[data-character]'); if (!button) return; const locationId = button.dataset.location; if (locationId && !observer) { if (app.movePlayer(locationId)) { selectedTarget = ''; visitSeed++; arrivingPlayer = true; render(); } else render(); } else if (observer) { observerLocationId = locationId || ''; render(); } });
+  const selectCharacter = (event: Event) => { const target = (event.target as HTMLElement).closest<HTMLElement>('[data-character]'); if (!target) return; inspectorShowingObject = false; selectedTarget = target.dataset.character!; render(); if (observer) renderObserverGraph(); };
   $('present-roster').addEventListener('click', selectCharacter);
   $('scene-svg').addEventListener('click', selectCharacter);
   $('scene-feed').addEventListener('click', selectCharacter);
@@ -707,6 +1730,7 @@ function bindEvents(): void {
     }
     const object = (event.target as HTMLElement).closest<HTMLElement>('[data-object]');
     if (!object) return;
+    inspectorShowingObject = true;
     const currentLocation = world.locations.find((entry) => entry.id === getViewedLocationId())!;
     const definition = currentLocation.objects.find((entry, index) => (entry.id ?? String(index)) === object.dataset.object);
     selectedTarget = '';
@@ -803,6 +1827,7 @@ function bindEvents(): void {
   document.addEventListener('click', (event) => { if (!(event.target as HTMLElement).closest('#scene-context-menu')) contextMenu.classList.add('hidden'); });
   $('input-form').addEventListener('submit', (event) => {
     event.preventDefault(); const input = $('chat-input') as HTMLInputElement; const text = input.value.trim(); if (!text) return;
+    app.quickSnapshot(); // pre-interaction snapshot for single-reply regeneration
     if (mode === 'say') {
       app.say(text, selectedTarget || undefined);
       if (!app.settings.noLlmMode && selectedTarget) requestLiveReply(text, selectedTarget);
@@ -827,7 +1852,7 @@ function bindEvents(): void {
     if (!file) return;
     try {
       let card: ImportedCharacterCard;
-      if (/\.png$/i.test(file.name)) card = importSillyTavernPng(new Uint8Array(await file.arrayBuffer()));
+      if (/\.png$/i.test(file.name)) card = await importSillyTavernPng(new Uint8Array(await file.arrayBuffer()));
       else {
         const raw: unknown = JSON.parse(await file.text());
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Card JSON must contain an object.');
@@ -942,10 +1967,15 @@ function bindEvents(): void {
     $('settings-modal').classList.add('hidden'); render();
   });
   document.addEventListener('keydown', (event) => {
-    if (event.code === 'Space' && !(event.target instanceof HTMLInputElement || event.target instanceof HTMLButtonElement || event.target instanceof HTMLSelectElement)) { event.preventDefault(); app.setPaused(!app.clock.isPaused()); render(); }
+    const target = event.target as HTMLElement;
+    const inModalInput = target instanceof HTMLInputElement || target instanceof HTMLButtonElement || target instanceof HTMLSelectElement || target instanceof HTMLTextAreaElement;
+    const inWorldBuilder = worldBuilderOpen && (target.closest('#world-builder-modal') !== null);
+    const inCardsModal = target.closest('#cards-modal') !== null;
+    if (event.code === 'Space' && !inModalInput && !inWorldBuilder && !inCardsModal) { event.preventDefault(); app.setPaused(!app.clock.isPaused()); render(); }
     if (event.key === 'Tab' && event.target === document.body) { event.preventDefault(); mode = mode === 'say' ? 'do' : 'say'; updateMode(); }
-    if (event.key === 'Escape') { $('settings-modal').classList.add('hidden'); $('cards-modal').classList.add('hidden'); contextMenu.classList.add('hidden'); }
+    if (event.key === 'Escape') { $('settings-modal').classList.add('hidden'); $('cards-modal').classList.add('hidden'); contextMenu.classList.add('hidden'); if (worldBuilderOpen) closeWorldBuilder(); }
   });
+  bindWorldBuilderEvents();
 }
 
 async function start(): Promise<void> {
@@ -976,7 +2006,39 @@ async function start(): Promise<void> {
     for (const schedule of dailySchedules.values()) app.setDailySchedule(schedule);
     if (bridge) app.appointments.push(...(await bridge.getAppointments()));
     bindEvents(); updateMode(); render();
-    window.setInterval(() => { if (!app.clock.isPaused()) { app.advanceSimulation(1); render(); } }, 1000);
+    window.setInterval(() => {
+      if (app.clock.isPaused()) return;
+      app.advanceSimulation(1);
+
+      // Queue bounded catch-up work for lagging scenes so the frontier can resume.
+      const playerLocationId = app.getPlayerLocationId();
+      for (const location of world.locations) {
+        if (location.id === playerLocationId || pendingCatchUps.has(location.id)) continue;
+        const state = app.localClocks.getState(location.id, playerLocationId);
+        if (state.lagStatus !== 'soft_lag' && state.lagStatus !== 'critical_lag') continue;
+        const id = `catchup-${location.id}-${Date.now()}`;
+        pendingCatchUps.add(location.id);
+        promptScheduler.enqueue({
+          id,
+          generationId: id,
+          endpointId: app.settings.endpointUrl,
+          priority: state.lagStatus === 'critical_lag' ? 'catch_up' : 'background',
+          enqueuedAtMs: Date.now()
+        });
+        promptJobs.set(id, async () => {
+          try {
+            app.localClocks.catchUp(location.id, state.lagMinutes);
+          } finally {
+            promptScheduler.complete(app.settings.endpointUrl);
+            pendingCatchUps.delete(location.id);
+            promptJobs.delete(id);
+            pumpPromptQueue();
+          }
+        });
+      }
+      pumpPromptQueue();
+      render();
+    }, 1000);
   } catch (error) {
     $('scene-title').textContent = 'Unable to start the simulation';
     $('scene-desc').textContent = error instanceof Error ? error.message : 'Unexpected startup error';

@@ -66,27 +66,36 @@ export class LocalClockManager {
     }
 
     const frontierStalled = criticalLaggingScenes.length > 0;
+    const catchingUpScenes = new Set(criticalLaggingScenes);
 
     for (const [locId, current] of this.clocks.entries()) {
       if (locId === playerLocationId && frontierStalled) {
         continue; // Stall player clock until lagging scene catches up
       }
       const calls = this.activeCalls.get(locId) ?? 0;
-      const multiplier = calls === 0 ? 1 : calls === 1 ? 0.5 : 0;
+      let multiplier = calls === 0 ? 1 : calls === 1 ? 0.5 : 0;
+      // A critically lagging scene must always make progress, otherwise a
+      // permanently paused scene would wedge the player's frontier forever.
+      if (catchingUpScenes.has(locId) && multiplier === 0) multiplier = 0.5;
       this.clocks.set(locId, current + baseDeltaMinutes * multiplier);
     }
 
     const updatedFrontier = this.clocks.get(playerLocationId) ?? 0;
     const outSoft: string[] = [];
-    const outCritical: string[] = [];
     for (const [locId, current] of this.clocks.entries()) {
       if (locId === playerLocationId) continue;
       const lag = updatedFrontier - current;
-      if (lag >= this.criticalLagMinutes) outCritical.push(locId);
-      else if (lag >= this.softLagMinutes) outSoft.push(locId);
+      if (lag >= this.softLagMinutes && lag < this.criticalLagMinutes) outSoft.push(locId);
     }
 
-    return { frontierStalled, frontierAdvancedMinutes: (this.clocks.get(playerLocationId) ?? playerClock) - playerClock, softLaggingScenes: outSoft, criticalLaggingScenes: outCritical };
+    return { frontierStalled, frontierAdvancedMinutes: (this.clocks.get(playerLocationId) ?? playerClock) - playerClock, softLaggingScenes: outSoft, criticalLaggingScenes };
+  }
+
+  /** Advances a single lagging scene clock to drain accumulated lag. */
+  catchUp(locationId: string, minutes: number): number {
+    const delta = Math.max(0, minutes);
+    this.clocks.set(locationId, (this.clocks.get(locationId) ?? 0) + delta);
+    return delta;
   }
 
   getState(locationId: string, playerLocationId: string): SceneClockState {

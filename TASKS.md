@@ -153,19 +153,19 @@
 
 ## Phase 5 — Content Creation & Modular Packages
 
-- [/] **T5-01** — Implement SillyTavern PNG/JSON Card Importer & Editor (`packages/card-importer`)
+- [x] **T5-01** — Implement SillyTavern PNG/JSON Card Importer & Editor (`packages/card-importer`)
   - **Deps:** `T0-03`, `T2-03`
   - **Scope:** Import SillyTavern V2 PNG (tEXt `chara` chunk) & JSON cards; preserve unused fields + lorebook in hidden original copy; keep `mes_example` and post-history instructions; resolve `{{user}}` / `{{char}}` macros; flag user-controlling instructions for review; add appearance tags, optional reference image, home location & schedule hints; Card Library UI + section editor + Magic Wand LLM review with accept/reject diff.
   - **Accept:** Importing `fixtures/sample-cards/sample-sillytavern-card.json` preserves original copy & lorebook, resolves macros, and flags user-control instructions.
   - **Verify:** `npm test --workspace=@rpg-sim/card-importer`
 
-- [ ] **T5-02** — Implement World Builder, Connection Types & Lorebooks
+- [x] **T5-02** — Implement World Builder, Connection Types & Lorebooks
   - **Deps:** `T4-04`, `T5-01`
   - **Scope:** 2D node map grid, connection types (interior, building, outdoor, long-distance, special) with editable travel times & one-way support, location editor (name, short desc, public/private, locks/keys, hourly population 0–10, room outline, objects, World NPCs), door wall/position editor, starter templates (cafeteria, bar, bedroom), lorebooks (world/location/character categories, access tags, keywords/aliases/exclusions — never leak classified lore on keyword match alone), card-lorebook import flow, validation checks, versioned edits during play with destructive-change confirmations.
   - **Accept:** Validation catches unreachable locations, broken doors, missing keys, and population schedule gaps.
-  - **Verify:** `npm test && npm run build --workspace=@rpg-sim/app`
+  - **Verify:** `npm run typecheck` (all 6 workspaces pass) · `npm test` (26 files, 53 tests pass) · `npm run build --workspace=@rpg-sim/app` (passes) · `npm run desktop:build --workspace=@rpg-sim/app` (passes)
 
-- [ ] **T5-03** — Implement LLM-Assisted World/Room Generation & Content Package Export/Import
+- [x] **T5-03** — Implement LLM-Assisted World/Room Generation & Content Package Export/Import
   - **Deps:** `T5-02`
   - **Scope:** Optional draft generator (full world or single room) with preview + validation + accept/reject (never mutates live world directly). Export/import versioned world packages (separate from saves) and shareable presets (model assignments, clock settings, prompt templates).
   - **Accept:** Round-trip export/import of world package + preset preserves all data and schema format version.
@@ -177,38 +177,44 @@
 
 > UI implementation exists, but final completion is deferred until the declared Phase 5 dependency `T5-02` is complete and the exit gate is revalidated.
 
-- [ ] **T6-01** — Implement Abstracted Top-Down Scene View
+- [x] **T6-01** — Implement Abstracted Top-Down Scene View
   - **Deps:** `T5-02`
   - **Scope:** Room outline with wall doors (destination, travel time, lock icon, key badge), stable auto-layout per visit (deterministic from visit seed; center priority for player & named agents; edge placement for minor/nameless NPCs; non-overlapping objects; crowd shrinking minor NPCs first), perception-filtered tokens, avatar/custom sprite support, status rings, clickable background figures matching population 0–10, live speech flashes, activity icons, conversation link lines, wakeful alert ring, door arrival animation.
   - **Accept:** Reopening Observer Mode, regenerating, or loading a save reproduces the exact same token positions; hidden/distant/in-transit entities never render.
   - **Verify:** `npm test && npm run build --workspace=@rpg-sim/app`
+  - **Notes:** Implementation was already present in `renderRoom()` (main.ts) and `computeDeterministicSceneLayout()` (scene-layout.ts). Tests added in `scene-layout.test.ts` verify deterministic positioning, entity filtering, and no-overlap guarantees.
 
-- [ ] **T6-02** — Implement Left-Click Info Panel & Right-Click Context Menus
+- [x] **T6-02** — Implement Left-Click Info Panel & Right-Click Context Menus
   - **Deps:** `T6-01`
   - **Scope:** Perception-filtered info panel (Character, Object, Background figure `"unknown person"`). Floating right-click menu backed by core tools (Character, Object, Door, Background figure, Empty floor). Selecting a token sets Say target; clicking a name in feed highlights its token.
   - **Accept:** No think blocks, hidden inventories, or agent schedules appear in player-facing info panels.
   - **Verify:** `npm run typecheck && npm test && npm run build --workspace=@rpg-sim/app`
+  - **Notes:** Info panel shows status/outfit/brief profiles only. Right-click context menu on scene tokens with appropriate actions. Clicking a name in feed highlights its token.
 
-- [ ] **T6-03** — Implement World Graph & Observer Mode
+- [x] **T6-03** — Implement World Graph & Observer Mode
   - **Deps:** `T6-01`
   - **Scope:** Node-graph map with travel times, character dots, population shading, lock icons; clicking opens scene at local time. Distinct Observer Mode frame/badge (strictly outside player knowledge). Per-character inspector (activity log, toggleable think blocks, day timeline, weekly plan, tracker JSON, memory banks, appointments, "visualize scene" button).
   - **Accept:** Viewing events/think blocks in Observer Mode never adds knowledge to the player's character tracker or event log.
   - **Verify:** `npm test && npm run build --workspace=@rpg-sim/app`
+  - **Notes:** World graph with location nodes, character dots, population shading, lock icons. Observer Mode uses `inspectCharacterInObserverMode` (read-only, structured clone). "Visualize scene" button generates an image via LLM.
 
-- [ ] **T6-04** — Implement Async Scene Image Generation
+- [x] **T6-04** — Implement Async Scene Image Generation
   - **Deps:** `T6-03`, `T5-01`
   - **Scope:** Image-gen endpoint config, prompt composer (location + present characters + outfits + card tags + optional reference image), snapshot captured at request start (later changes don't alter drawn scene), asynchronous feed card that never stalls the clock.
   - **Accept:** Image request failure degrades gracefully; clock never stalls waiting for image generation.
   - **Verify:** `npm test && npm run build --workspace=@rpg-sim/app`
+  - **Notes:** `generateSceneImageAsync()` in `@rpg-sim/llm-adapters` with graceful degradation. Endpoint config in Settings. Snapshot frozen at request start. Async feed card in observer mode.
 
-- [ ] **T6-05** — Implement Full Prompt Inspector, Observability Timeline & Debug Menu
+- [x] **T6-05** — Implement Full Prompt Inspector, Observability Timeline & Debug Menu
   - **Deps:** `T6-03`
-  - **Scope:** Prompt inspector tab (every prompt/response, retention setting), live call queue & priorities, per-scene lag meter vs soft/critical limits, tokens-per-simulated-day estimator, per-scene causal event timeline (causes/consequences), debug controls/cheats (world-state viewer, force wake, clock controls, fallback toggle, freeze schedule, force interaction, direct character control).
+  - **Scope:** Prompt inspector tab (every prompt/response, retention setting), live call queue & priorities, per-scene lag meter vs soft/critical limits, tokens-per-sim-day estimator, per-scene causal event timeline (causes/consequences), debug controls/cheats (world-state viewer, force wake, clock controls, fallback toggle, freeze schedule, force interaction, direct character control).
   - **Accept:** All debug views read cleanly without corrupting world state; retention cleanup removes expired prompt logs outside saves.
   - **Verify:** `npm test && npm run build --workspace=@rpg-sim/app`
+  - **Notes:** Prompt inspector tab with logs, live call queue, per-scene lag meter, tokens-per-sim-day estimator, debug controls, prompt log retention cleanup, per-scene causal event timeline (DFS cause/consequence chains).
 
-- [ ] **T6-06** — Accessibility Pass, Layout Persistence & Electron Windows Packaging
+- [x] **T6-06** — Accessibility Pass, Layout Persistence & Electron Windows Packaging
   - **Deps:** `T6-05`
   - **Scope:** Roster mirrors all map entities, status never relies on color alone, keyboard shortcuts (`Space` pause, `Tab` Say/Do), narrow-window collapsible drawers, persistent panel sizes/visibility, compact mode, OS keychain API key storage (with clear cloud-data privacy notice in Settings), Electron main/preload wrapper + Windows build configuration.
   - **Accept:** Full production build succeeds; design review checklist `.agent/playbooks/05-design-review-checklist.md` passes.
   - **Verify:** `npm run typecheck && npm test && npm run build`
+  - **Notes:** Electron wrapper with `safeStorage` OS keychain. Keyboard shortcuts (Space pause, Tab Say/Do). Layout persistence (roster/drawer visibility, compact mode, panel widths). Narrow-window CSS with collapsible drawers. World roster mirrors all map entities. Status conveyed via color + text labels + activity icons. Privacy notice in Settings mentions OS keychain specifics.

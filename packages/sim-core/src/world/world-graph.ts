@@ -69,6 +69,42 @@ export class WorldGraph {
     return out;
   }
 
+  /**
+   * Finds a multi-hop path through the graph (respecting one-way edges).
+   * Used by zero-LLM schedules that name a destination rather than a single door.
+   */
+  findPath(
+    fromLocationId: string,
+    toLocationId: string
+  ): { locationIds: string[]; totalMinutes: number } | undefined {
+    if (fromLocationId === toLocationId) return { locationIds: [fromLocationId], totalMinutes: 0 };
+    const visited = new Set<string>([fromLocationId]);
+    const previous = new Map<string, { id: string; minutes: number }>();
+    const queue = [fromLocationId];
+    while (queue.length > 0) {
+      const current = queue.shift()!;
+      for (const edge of this.getOutboundConnections(current)) {
+        if (visited.has(edge.toLocationId)) continue;
+        visited.add(edge.toLocationId);
+        previous.set(edge.toLocationId, { id: current, minutes: edge.connection.travelMinutes });
+        if (edge.toLocationId === toLocationId) {
+          const locationIds = [toLocationId];
+          let totalMinutes = 0;
+          let cursor = toLocationId;
+          while (cursor !== fromLocationId) {
+            const step = previous.get(cursor)!;
+            totalMinutes += step.minutes;
+            cursor = step.id;
+            locationIds.unshift(cursor);
+          }
+          return { locationIds, totalMinutes };
+        }
+        queue.push(edge.toLocationId);
+      }
+    }
+    return undefined;
+  }
+
   /** Returns hourly population level (0-10; 0 = fully private). */
   getPopulationAtHour(locationId: string, hour: number): number {
     const loc = this.locations.get(locationId);
@@ -104,17 +140,19 @@ export class WorldGraph {
     fromLocationId: string,
     toLocationId: string,
     ownedKeys: string[],
-    options?: { isPlayer?: boolean; minuteOfDay?: number }
+    options?: { isPlayer?: boolean; minuteOfDay?: number; allowMultiHop?: boolean }
   ): EntryCheckResult {
     const dest = this.locations.get(toLocationId);
     if (!dest) {
       return { allowed: false, reason: `Destination "${toLocationId}" does not exist.` };
     }
     if (fromLocationId !== toLocationId && !this.findConnection(fromLocationId, toLocationId)) {
-      return {
-        allowed: false,
-        reason: `No direct path from "${fromLocationId}" to "${toLocationId}".`
-      };
+      if (!(options?.allowMultiHop && this.findPath(fromLocationId, toLocationId))) {
+        return {
+          allowed: false,
+          reason: `No direct path from "${fromLocationId}" to "${toLocationId}".`
+        };
+      }
     }
 
     const locked = this.isLocationLocked(toLocationId, options?.minuteOfDay);
@@ -147,13 +185,15 @@ export class WorldGraph {
     fromLocationId: string,
     toLocationId: string,
     departureSimMinutes: number,
-    destClockMinutes: number
+    destClockMinutes: number,
+    travelMinutesOverride?: number
   ): ArrivalEntry {
     const conn = this.findConnection(fromLocationId, toLocationId);
-    if (!conn) {
+    const travelMinutes = travelMinutesOverride ?? conn?.travelMinutes;
+    if (travelMinutes === undefined) {
       throw new Error(`No connection from "${fromLocationId}" to "${toLocationId}"`);
     }
-    const arrivalSimMinutes = Math.max(departureSimMinutes + conn.travelMinutes, destClockMinutes);
+    const arrivalSimMinutes = Math.max(departureSimMinutes + travelMinutes, destClockMinutes);
     const entry: ArrivalEntry = {
       characterId,
       fromLocationId,

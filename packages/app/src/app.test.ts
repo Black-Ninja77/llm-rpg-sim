@@ -20,12 +20,18 @@ describe('T2-04 PlayableAppController (First Playable Milestone)', () => {
     const exits = app.getAvailableExits();
     expect(exits.length).toBeGreaterThan(0);
 
+    // Speak before leaving so the target is in the same location (perception rule).
+    app.say('Hello there!', 'char_alice');
+    expect(app.clock.getSimMinutes()).toBe(startTime); // speech costs 0 sim time
+    expect(app.feed.some((f) => f.kind === 'dialogue' && f.speaker === 'char_alice')).toBe(true);
+
+    const talks = app.events.getAll().filter((e) => e.type === 'talk');
+    expect(talks).toHaveLength(2); // player line + in-world reply
+    expect(app.getVisibleEvents().some((e) => e.type === 'talk')).toBe(true);
+    expect(app.events.getWitnessedBy('char_alice').some((e) => e.type === 'talk')).toBe(true);
+
     const moved = app.movePlayer(exits[0]!.toLocationId);
     expect(moved).toBe(true);
-
-    app.say('Hello there!', 'alice');
-    expect(app.clock.getSimMinutes()).toBe(startTime); // speech costs 0 sim time
-    expect(app.feed.some((f) => f.kind === 'dialogue' && f.speaker === 'alice')).toBe(true);
   });
 
   it('validates and records appointments through the core tool pipeline', () => {
@@ -111,5 +117,48 @@ describe('T2-04 PlayableAppController (First Playable Milestone)', () => {
     app.setActiveSceneCalls(locationId, 2);
     expect(app.advanceSimulation(4)).toBe(0);
     expect(app.clock.getSimMinutes()).toBe(before + 2);
+  });
+
+  it('sleeps through a summarized night and keeps significant events', () => {
+    const worldDef = parseWorldPackage(JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../fixtures/first-playable-world/world.json'), 'utf8')));
+    const app = new PlayableAppController(worldDef, { noLlmMode: true });
+    app.say('Hello again', 'char_alice');
+    const before = app.clock.getSimMinutes();
+    expect(app.sleepPlayer(before + 480)).toBe(true);
+    expect(app.memory.getBanks('player').length).toBe(1);
+    expect(app.clock.getSimMinutes()).toBe(before + 480);
+    expect(app.trackers.getCharacter('player')?.status).toBe('awake');
+  });
+
+  it('rejects a relationship change with a fabricated citation and accepts a real one', () => {
+    const worldDef = parseWorldPackage(JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../fixtures/first-playable-world/world.json'), 'utf8')));
+    const app = new PlayableAppController(worldDef, { noLlmMode: true });
+    // Fabricated seq 999 should be rejected
+    expect(app.recordRelationshipChange('player', 'char_alice', 'trusts', 999)).toBe(false);
+    // Commit a real event first
+    app.say('Hi', 'char_alice');
+    const realSeq = app.events.getLastSeq();
+    expect(app.recordRelationshipChange('player', 'char_alice', 'trusts', realSeq)).toBe(true);
+    expect(app.relationshipHistory).toHaveLength(1);
+    expect(app.relationshipHistory[0]?.summary).toBe('trusts');
+  });
+
+  it('round-trips a saved world state and creates quick snapshot branches', () => {
+    const worldDef = parseWorldPackage(JSON.parse(readFileSync(resolve(import.meta.dirname, '../../../fixtures/first-playable-world/world.json'), 'utf8')));
+    const app = new PlayableAppController(worldDef, { noLlmMode: true });
+    app.say('hi', 'char_alice');
+    const id = app.saveGame('save-1', 'First');
+    expect(id).toBeTruthy();
+    const snapshot = app.quickSnapshot();
+    expect(snapshot).toBeTruthy();
+    expect(snapshot).toContain('snap-');
+    // Move player to a different location
+    const exit = app.getAvailableExits()[0];
+    expect(exit).toBeTruthy();
+    app.movePlayer(exit!.toLocationId);
+    expect(app.getPlayerLocationId()).not.toBe(worldDef.locations[0].id);
+    // Load the save and verify player is back at start
+    expect(app.loadGame(id)).toBe(true);
+    expect(app.getPlayerLocationId()).toBe(worldDef.locations[0].id);
   });
 });

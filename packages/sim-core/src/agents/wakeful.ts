@@ -30,6 +30,11 @@ export class WakefulManager {
     this.filters.set(characterId, filter);
   }
 
+  /** Characters with an explicit wake filter (default is ignore). */
+  getFilteredCharacterIds(): string[] {
+    return [...this.filters.keys()];
+  }
+
   /** Attempts to mark an agent as wakeful in a location (capped by maxPerLocation). */
   enterWakeful(locationId: string, characterId: string): boolean {
     const list = this.wakefulByLocation.get(locationId) ?? [];

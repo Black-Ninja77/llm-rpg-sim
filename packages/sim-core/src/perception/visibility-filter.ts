@@ -9,7 +9,10 @@ const RETAINED_TIERS = new Set<ImportanceTier>(['significant', 'critical']);
  */
 export function filterEventsForObserver(events: readonly SimEvent[], observerId: string): SimEvent[] {
   return events.filter((e) => {
-    if (e.visibility === 'secret' || e.visibility === 'system') return false;
+    // Secrets are visible only to their participants (so an author can recall
+    // and cite its own secret); system/think events are never witnessed.
+    if (e.visibility === 'system') return false;
+    if (e.visibility === 'secret') return e.participants.includes(observerId);
     return e.witnesses.includes(observerId) || e.participants.includes(observerId);
   });
 }

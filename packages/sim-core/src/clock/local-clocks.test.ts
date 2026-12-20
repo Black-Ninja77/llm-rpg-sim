@@ -20,4 +20,20 @@ describe('T3-01 LocalClockManager', () => {
     expect(r3.criticalLaggingScenes).toEqual(['roomB']);
     expect(mgr.getLocalMinutes('roomA')).toBe(16); // stalled
   });
+
+  it('recovers the frontier even when a critically lagging scene has multiple active calls', () => {
+    const mgr = new LocalClockManager(['roomA', 'roomB'], 0, { softLagMinutes: 5, criticalLagMinutes: 15 });
+    mgr.setActiveCalls('roomB', 2);
+    mgr.tick(20, 'roomA'); // roomA = 20, roomB = 0 -> critical lag
+    expect(mgr.getLocalMinutes('roomA')).toBe(20);
+    expect(mgr.tick(1, 'roomA').frontierStalled).toBe(true);
+
+    // The stalled scene still catches up at a bounded rate instead of wedging.
+    let stalled = true;
+    for (let i = 0; i < 40 && stalled; i++) {
+      stalled = mgr.tick(1, 'roomA').frontierStalled;
+    }
+    expect(stalled).toBe(false);
+    expect(mgr.getLocalMinutes('roomB')).toBeGreaterThan(0);
+  });
 });
